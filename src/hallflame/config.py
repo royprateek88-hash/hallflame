@@ -33,7 +33,9 @@ class Settings:
     echo_guard: bool = True  # mute the mic while hallflame is speaking
 
     # Task brain
-    planner_provider: str = "gemini"  # gemini | claude | openai | ollama
+    planner_provider: str = "auto"  # auto (Gemini, Groq as backup) | groq | gemini | claude | openai | ollama
+    groq_api_key: str = ""
+    groq_model: str = "qwen/qwen3.8-27b"  # vision + tool calls on Groq's free tier
     planner_model: str = "gemini-3.5-flash-lite"  # fastest accurate model in benchmarks (scripts/bench_planner.py)
     planner_fallbacks: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-3.5-flash")
     claude_model: str = "claude-opus-5-5"
@@ -58,7 +60,10 @@ class Settings:
             speed=_choice("HALLFLAME_SPEED", "fast", ("fast", "careful")),
             talk=_choice("HALLFLAME_TALK", "brief", ("brief", "chatty", "silent")),
             echo_guard=_flag("HALLFLAME_ECHO_GUARD", True),
-            planner_provider=_choice("HALLFLAME_PLANNER", "gemini", ("gemini", "claude", "openai", "ollama")),
+            planner_provider=_choice("HALLFLAME_PLANNER", "auto",
+                                     ("auto", "groq", "gemini", "claude", "openai", "ollama")),
+            groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+            groq_model=os.getenv("HALLFLAME_GROQ_MODEL", cls.groq_model),
             planner_model=os.getenv("HALLFLAME_PLANNER_MODEL", cls.planner_model),
             planner_fallbacks=tuple(m.strip() for m in fallbacks.split(",") if m.strip()),
             claude_model=os.getenv("HALLFLAME_CLAUDE_MODEL", cls.claude_model),

@@ -490,3 +490,35 @@ def test_instant_commands_skip_the_planner(tmp_path):
         assert out[1] == "typed 5 characters — verified"
         assert backend.seen == []
     run(go())
+
+
+def test_chain_backend_falls_through_and_gives_new_provider_a_fresh_view():
+    from hallflame.agent.backends import ChainBackend
+
+    class Flaky:
+        def __init__(self, name, fail):
+            self.name, self.fail, self.seen = name, fail, []
+
+        async def next_actions(self, history):
+            self.seen.append(list(history))
+            if self.fail:
+                raise RuntimeError("429 rate limit")
+            return Turn("model", tool_calls=[ToolCall("x", "wait", {"seconds": 0})], raw=self.name)
+
+    a, b = Flaky("a", fail=False), Flaky("b", fail=False)
+    chain = ChainBackend([a, b])
+    call = ToolCall("1", "click", {"element_id": 1})
+    history = [Turn("user", text="TASK step 1", image=b"img")]
+    run(chain.next_actions(history))
+    assert len(a.seen) == 1 and not b.seen
+    history += [Turn("model", tool_calls=[call], raw="a-raw"),
+                Turn("user", text="TASK step 2", tool_results=[(call, "clicked")])]
+    a.fail = True  # provider a hits its cap mid-task
+    run(chain.next_actions(history))
+    assert len(b.seen) == 1
+    assert [t.text for t in b.seen[0]] == ["TASK step 2"], "b gets only the latest state, not a's raw turns"
+    assert not b.seen[0][0].tool_results
+    history += [Turn("model", tool_calls=[call], raw="b-raw"), Turn("user", text="TASK step 3")]
+    run(chain.next_actions(history))
+    assert len(a.seen) == 2, "a is cooling down, so it isn't retried"
+    assert [t.raw for t in b.seen[1] if t.role == "model"] == ["b-raw"], "b sees its own turns only"

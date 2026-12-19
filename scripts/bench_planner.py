@@ -33,7 +33,7 @@ DEFAULT_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash
 
 async def run_one(settings, model: str, prompt: str, check, tmp: Path):
     from conftest import TestForm
-    from hallflame.agent.backends import GeminiBackend
+    from hallflame.agent.backends import GROQ_URL, GeminiBackend, OpenAIBackend
     from hallflame.agent.core import Agent
     from hallflame.agent.planner import Planner
 
@@ -41,7 +41,11 @@ async def run_one(settings, model: str, prompt: str, check, tmp: Path):
         return True
 
     agent = Agent(approve, lambda _s: None)
-    planner = Planner(agent, GeminiBackend(settings.api_key, model, ()))
+    if model.startswith("groq:"):  # e.g. groq:qwen/qwen3.8-27b
+        backend = OpenAIBackend(model.removeprefix("groq:"), settings.groq_api_key, GROQ_URL, "groq")
+    else:
+        backend = GeminiBackend(settings.api_key, model, ())
+    planner = Planner(agent, backend)
     form = TestForm(tmp)
     t0 = time.perf_counter()
     try:
@@ -72,7 +76,8 @@ async def main(models: list[str]):
     with auto.UIAutomationInitializerInThread(), tempfile.TemporaryDirectory() as d:
         for model in models:
             for i, (name, prompt, check) in enumerate(TASKS):
-                r = await run_one(settings, model, prompt, check, Path(d) / f"{model}-{i}")
+                safe = "".join(ch if ch.isalnum() or ch in "-." else "_" for ch in model)
+                r = await run_one(settings, model, prompt, check, Path(d) / f"{safe}-{i}")
                 rows.append((model, name, r))
                 print(f"{model:24} {name:12} {'PASS' if r['ok'] else 'FAIL'} {r['time']:6.1f}s "
                       f"steps={r['steps']:2} think={r['think']:4.1f}s look={r['look']:4.1f}s  {r['result']}",

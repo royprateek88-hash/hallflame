@@ -198,12 +198,15 @@ class ClaudeBackend:
 # ---------------------------------------------------------------- OpenAI-compatible (OpenAI, Ollama, LM Studio…)
 
 class OpenAIBackend:
-    def __init__(self, model: str, api_key: str | None = None, base_url: str | None = None):
+    def __init__(self, model: str, api_key: str | None = None, base_url: str | None = None,
+                 provider: str = "openai"):
         import openai
 
-        self.name = f"openai:{model}"
+        self.name = f"{provider}:{model}"
         self.model = model
-        self.client = openai.AsyncOpenAI(api_key=api_key or "ollama", base_url=base_url)
+        # no SDK retries: on a rate limit we'd rather fall back to another provider immediately
+        self.client = openai.AsyncOpenAI(api_key=api_key or "ollama", base_url=base_url, max_retries=0,
+                                         timeout=REQUEST_TIMEOUT)
         self.tools = [{"type": "function", "function": {
             "name": d["name"], "description": d["description"], "parameters": json_schema(d["parameters"])}}
             for d in PLANNER_DECLARATIONS]
@@ -239,11 +242,76 @@ class OpenAIBackend:
         return Turn(role="model", tool_calls=calls, raw=raw)
 
 
+GROQ_URL = "https://api.groq.com/openai/v1"
+
+
+class ChainBackend:
+    """Try providers in order. When one fails (rate limit / daily cap / outage / timeout), skip it for a while
+    and continue with the next — mid-task too. A new provider can't read another's raw turns, so it gets a
+    fresh conversation: the latest screen state, which already includes the task and the progress log."""
+
+    def __init__(self, backends: list):
+        self.backends = backends
+        self._cooldown: dict[str, float] = {}
+        self._current: str | None = None
+        self._conversation = 0   # id() of the planner's history list for the current task
+        self._start = 0          # index where the current provider's part of that history begins
+        self.name = " → ".join(b.name for b in backends)
+
+    def _view(self, history: list[Turn], backend_name: str) -> list[Turn]:
+        """The part of the history this provider can read."""
+        if id(history) != self._conversation:      # a new task
+            self._conversation, self._start, self._current = id(history), 0, backend_name
+        if backend_name != self._current:          # switching provider mid-task
+            self._start = len(history) - 1
+            return _fresh(history)
+        if self._start == 0:
+            return history
+        return _fresh(history[: self._start + 1]) + history[self._start + 1:]
+
+    async def next_actions(self, history: list[Turn]) -> Turn:
+        last: Exception | None = None
+        now = time.monotonic()
+        ready = [b for b in self.backends if self._cooldown.get(b.name, 0) <= now] or self.backends[-1:]
+        for b in ready:
+            previous = (self._conversation, self._start, self._current)
+            hist = self._view(history, b.name)
+            try:
+                turn = await asyncio.wait_for(b.next_actions(hist), timeout=REQUEST_TIMEOUT + 5)
+            except Exception as exc:  # noqa: BLE001 - any provider failure → try the next one
+                last = exc
+                self._conversation, self._start, self._current = previous
+                code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+                wait = QUOTA_COOLDOWN if code == 429 else COOLDOWN
+                self._cooldown[b.name] = time.monotonic() + wait
+                log.warning("planner %s failed (%s: %s); trying the next one", b.name, type(exc).__name__,
+                            str(exc)[:120])
+                continue
+            if self._current != b.name:
+                log.info("planner now using %s", b.name)
+            self._current = b.name
+            return turn
+        raise RuntimeError(f"all planner providers failed ({last})")
+
+
+def _fresh(history: list[Turn]) -> list[Turn]:
+    last_user = next((t for t in reversed(history) if t.role == "user"), None)
+    return [Turn("user", text=last_user.text, image=last_user.image)] if last_user else []
+
+
 def make_backend(settings) -> Backend:
+    gemini = GeminiBackend(settings.api_key, settings.planner_model, settings.planner_fallbacks)
     provider = settings.planner_provider
     if provider == "claude":
         return ClaudeBackend(settings.claude_model, settings.anthropic_api_key or None)
     if provider in ("openai", "ollama"):
         base = settings.openai_base_url or ("http://localhost:11434/v1" if provider == "ollama" else None)
-        return OpenAIBackend(settings.openai_model, settings.openai_api_key or None, base)
-    return GeminiBackend(settings.api_key, settings.planner_model, settings.planner_fallbacks)
+        return OpenAIBackend(settings.openai_model, settings.openai_api_key or None, base, provider)
+    if provider in ("groq", "auto") and settings.groq_api_key:
+        groq = OpenAIBackend(settings.groq_model, settings.groq_api_key, GROQ_URL, "groq")
+        # Groq's free plan is very fast but tiny (100 requests/day, 8,000 tokens/minute ≈ 1-2 planner steps a
+        # minute), so by default it's the backup for when Gemini's free quota runs out.
+        return ChainBackend([groq, gemini] if provider == "groq" else [gemini, groq])
+    if provider == "groq":
+        raise SystemExit("HALLFLAME_PLANNER=groq needs GROQ_API_KEY in .env")
+    return gemini
