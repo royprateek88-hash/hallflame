@@ -1,4 +1,4 @@
-"""Perform real input on the desktop."""
+"""Perform real input on the desktop. Every action reports what actually happened."""
 
 from __future__ import annotations
 
@@ -6,23 +6,97 @@ import subprocess
 import time
 
 from hallflame.executor import chrome, win32
+from hallflame.perception import uia
+from hallflame.perception.screen import Shot
 from hallflame.perception.uia import Snapshot
 
 
-def click(snapshot: Snapshot, element_id: int) -> str:
-    el = snapshot.elements.get(element_id)
+def _center(rect: tuple[int, int, int, int]) -> tuple[int, int]:
+    left, top, right, bottom = rect
+    return (left + right) // 2, (top + bottom) // 2
+
+
+def _element(snapshot: Snapshot | None, element_id: int):
+    return snapshot.elements.get(int(element_id)) if snapshot else None
+
+
+def click(snapshot: Snapshot | None, element_id: int, double: bool = False) -> str:
+    el = _element(snapshot, element_id)
     if el is None:
-        return f"error: no element {element_id}; call look() again"
-    el.control.Click(simulateMove=False)
+        return f"error: no element [{element_id}] on screen now; look again"
+    if win32.ensure_target_focused() is None:
+        return "error: couldn't bring the app window to the front"
+    if not double and el.kind in INVOKABLE and _invoke(el.control):
+        return f"clicked {el.describe()}"
+    win32.click_at(*_center(el.rect), double=double)
     return f"clicked {el.describe()}"
 
 
-def type_text(text: str) -> str:
+INVOKABLE = {"ButtonControl", "HyperlinkControl", "MenuItemControl", "SplitButtonControl"}
+
+
+def _invoke(ctrl) -> bool:
+    """Press a button through UI Automation: works even if the mouse would miss or it's partly covered."""
+    import uiautomation as auto
+
+    try:
+        pattern = ctrl.GetPattern(auto.PatternId.InvokePattern)
+        if pattern is None:
+            return False
+        pattern.Invoke()
+        return True
+    except Exception:
+        return False
+
+
+def click_at(shot: Shot | None, x: float, y: float, double: bool = False) -> str:
+    if shot is None:
+        return "error: no screenshot available to click on"
+    if win32.ensure_target_focused() is None:
+        return "error: couldn't bring the app window to the front"
+    sx, sy = shot.to_screen(x, y)
+    win32.click_at(sx, sy, double=double)
+    return f"clicked screen point ({x:.0f},{y:.0f})"
+
+
+def type_text(text: str, force: bool = False) -> str:
     hwnd = win32.ensure_target_focused()
     if hwnd is None:
         return "error: couldn't bring an app window to the front to type into"
+    focus_desc, focused = uia.focused_description()
+    if not force and focused is not None and focused.ControlTypeName not in uia.TEXT_INPUT:
+        return (f"error: nothing typeable is focused (focus is on {focus_desc}). "
+                "Use type_into(element_id, text) on the text field, or click it first. "
+                "Use force=true only for apps without fields (terminals, games).")
     win32.type_unicode(text)
-    return f"typed exactly {len(text)} characters into \"{win32._title(hwnd)}\""
+    return f"typed {len(text)} characters into {focus_desc or win32._title(hwnd)}"
+
+
+def type_into(snapshot: Snapshot | None, element_id: int, text: str, clear: bool = True) -> str:
+    el = _element(snapshot, element_id)
+    if el is None:
+        return f"error: no element [{element_id}] on screen now; look again"
+    if win32.ensure_target_focused() is None:
+        return "error: couldn't bring the app window to the front"
+    try:
+        el.control.SetFocus()
+    except Exception:
+        pass
+    win32.click_at(*_center(el.rect))
+    time.sleep(0.1)
+    if clear:
+        win32.press_combo("ctrl+a")
+        win32.press_combo("backspace")
+    win32.type_unicode(text)
+    time.sleep(0.15)
+    try:
+        value = el.control.GetValuePattern().Value or ""
+    except Exception:
+        return f"typed {len(text)} characters into {el.describe()} (couldn't read back the value)"
+    norm = lambda s: s.replace("\r\n", "\n").replace("\r", "\n")  # noqa: E731
+    if norm(text) in norm(value):
+        return f"typed into [{element_id}] — verified, field now contains the text"
+    return f"warning: typed into [{element_id}] but the field shows \"{value[:120]}\" — check it"
 
 
 def hotkey(keys: str) -> str:
@@ -36,18 +110,77 @@ def hotkey(keys: str) -> str:
     return f"pressed {keys}"
 
 
-def scroll(direction: str, amount: int = 3) -> str:
+def _scroll_pattern(ctrl, search_children: bool):
     import uiautomation as auto
 
-    (auto.WheelUp if direction == "up" else auto.WheelDown)(wheelTimes=amount)
-    return f"scrolled {direction} {amount}"
+    def ok(c):
+        try:
+            p = c.GetPattern(auto.PatternId.ScrollPattern)
+            return p if p and p.VerticallyScrollable else None
+        except Exception:
+            return None
+
+    node = ctrl
+    for _ in range(8):  # the element itself, then its ancestors
+        if node is None:
+            break
+        p = ok(node)
+        if p:
+            return p
+        node = node.GetParentControl()
+    if search_children:
+        for c, _d in auto.WalkControl(ctrl, maxDepth=12):
+            p = ok(c)
+            if p:
+                return p
+    return None
+
+
+def scroll(snapshot: Snapshot | None, direction: str, pages: int = 1, element_id: int | None = None) -> str:
+    import uiautomation as auto
+
+    pages = max(1, min(int(pages or 1), 10))
+    down = direction != "up"
+    el = _element(snapshot, element_id) if element_id is not None else None
+    hwnd = win32.ensure_target_focused()
+    if hwnd is None:
+        return "error: couldn't bring an app window to the front"
+    target = el.control if el else auto.ControlFromHandle(hwnd)
+    pattern = _scroll_pattern(target, search_children=el is None)
+
+    if pattern is not None:
+        before = pattern.VerticalScrollPercent
+        amt = auto.ScrollAmount.LargeIncrement if down else auto.ScrollAmount.LargeDecrement
+        for _ in range(pages):
+            try:
+                pattern.Scroll(auto.ScrollAmount.NoAmount, amt, waitTime=0.05)
+            except Exception:
+                break
+        after = pattern.VerticalScrollPercent
+        if abs(after - before) < 0.5:
+            edge = "bottom" if down else "top"
+            return f"no movement: already at the {edge} ({after:.0f}%). Scrolling further won't help."
+        return f"scrolled {direction} {pages} page(s): {before:.0f}% → {after:.0f}%"
+
+    # No scroll pattern (some Chromium/custom views): wheel over the target.
+    from hallflame.perception.screen import window_rect
+
+    rect = el.rect if el else window_rect(hwnd)
+    win32.wheel_at(*_center(rect), notches=(-5 if down else 5) * pages)
+    return (f"scrolled {direction} with the mouse wheel; position unknown — "
+            "compare the next screenshot to see if anything moved")
 
 
 def open_app(name: str) -> str:
+    before = {h for h, _t in win32.list_windows()}
     # 'start' resolves App Paths and Start-menu registered names (notepad, explorer, ms-settings:).
     subprocess.Popen(["cmd", "/c", "start", "", name], shell=False)
-    time.sleep(0.8)
-    return f"opened {name}"
+    for _ in range(20):  # up to ~3s for a window to appear
+        time.sleep(0.15)
+        new = [t for h, t in win32.list_windows() if h not in before]
+        if new:
+            return f'opened {name}: new window "{new[0]}"'
+    return f"launched {name}; no new window yet (it may reuse an existing window or still be loading)"
 
 
 def list_windows() -> str:
@@ -72,7 +205,7 @@ def close_window(title: str = "") -> str:
     win32.close(hwnd)
     time.sleep(0.4)
     still = any(h == hwnd for h, _t in win32.list_windows())
-    return (f'asked "{name}" to close, but it is still open (maybe a save prompt — call look())'
+    return (f'asked "{name}" to close, but it is still open (maybe a save prompt — look at the screen)'
             if still else f'closed "{name}"')
 
 
@@ -84,6 +217,28 @@ def open_chrome(profile: str, url: str = "") -> str:
     out = chrome.open_profile(profile, url)
     time.sleep(1.0)
     return out
+
+
+def _screen_fingerprint() -> str:
+    snap = uia.capture(max_depth=25)
+    parts = [snap.window_title, snap.focused] + [f"{e.kind}|{e.name}|{e.value}|{','.join(e.states)}"
+                                                  for e in snap.elements.values()]
+    return "\n".join(parts)
+
+
+def wait_for_change(seconds: float, cancel=None) -> str:
+    """Guide mode: wait until the user changes something on screen (or time runs out)."""
+    seconds = min(max(seconds, 1), 120)
+    before = _screen_fingerprint()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if cancel is not None and cancel.is_set():
+            return "cancelled"
+        time.sleep(0.7)
+        if _screen_fingerprint() != before:
+            time.sleep(0.5)  # let it settle
+            return "the screen changed — check whether the user did the step"
+    return f"no change after {seconds:.0f}s — the user may be stuck; re-explain or ask_user"
 
 
 def wait(seconds: float) -> str:

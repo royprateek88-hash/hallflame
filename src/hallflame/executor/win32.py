@@ -198,3 +198,39 @@ def ensure_target_focused() -> int | None:
 
 def close(hwnd: int) -> None:
     user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+
+# ---------- mouse ----------
+
+MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
+MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP = 0x0008, 0x0010
+MOUSEEVENTF_WHEEL = 0x0800
+WHEEL_DELTA = 120
+
+
+def _mouse(flags: int, data: int = 0) -> INPUT:
+    return INPUT(type=INPUT_MOUSE, u=_INPUTUNION(mi=MOUSEINPUT(0, 0, ctypes.c_ulong(data & 0xFFFFFFFF).value,
+                                                             flags, 0, 0)))
+
+
+def move_to(x: int, y: int) -> None:
+    user32.SetCursorPos(int(x), int(y))
+
+
+def click_at(x: int, y: int, button: str = "left", double: bool = False) -> None:
+    move_to(x, y)
+    time.sleep(0.03)
+    down, up = ((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) if button == "right"
+                else (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP))
+    events = [_mouse(down), _mouse(up)]
+    _send(events + events if double else events)
+
+
+def wheel_at(x: int, y: int, notches: int) -> None:
+    """Positive notches scroll up, negative scroll down."""
+    move_to(x, y)
+    time.sleep(0.03)
+    step = 1 if notches > 0 else -1
+    for _ in range(abs(notches)):
+        _send([_mouse(MOUSEEVENTF_WHEEL, step * WHEEL_DELTA)])
+        time.sleep(0.02)

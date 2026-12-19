@@ -2,41 +2,84 @@
 
 Talk to your Windows PC and watch it work. hallflame is an open-source voice agent that sees your screen, clicks, types and moves between apps in real time — and you can take over at any moment.
 
-> Status: **v0.1 in development.** See [docs/CONCEPT.md](docs/CONCEPT.md) for the plan.
+## How it works
 
-## Features (v0.1)
+Two brains:
 
-- **Voice in, voice out** via the Gemini Live API, plus a text box fallback
-- **Reads apps directly** through Windows UI Automation (fast, no screenshots needed)
-- **Acts for real:** click, type, hotkeys, scroll, open apps
-- **You always win:** move your mouse and it pauses; press **Esc twice** to stop
-- **Asks first** before sending, deleting, buying, or typing into password fields
-- **Fast / Careful** speed modes
+- **Voice — Gemini Live.** Listens and talks (female voice, brief by default). It hands every PC task to the task brain and can start before you finish talking; add details mid-task and they're passed along.
+- **Task brain — the planner.** A vision model that works like a careful person: *look → do one thing → check it worked → repeat*. It sees the app's accessibility tree (buttons, fields, values, which field has focus) plus a screenshot, keeps a progress log, notices when it's stuck, and asks you when unsure. Gemini by default (auto-falls back when a model is busy); Claude, OpenAI or a local Ollama model also work.
+
+## Features
+
+**Doing things**
+- Click, type (exact text, any language — verified after typing), hotkeys, scroll (knows when it hits the end), open apps, switch/close windows
+- Chrome: opens the profile you name directly
+- Web pages read through the browser's accessibility tree, with screenshots for anything visual
+
+**Showing you (guide mode)** — "show me how to…": hallflame highlights where to click with an on-screen box/arrow and a label, waits for *you* to do it, checks, then shows the next step. In normal mode it also briefly highlights whatever it's about to click.
+
+**Routines (teach once, replay)** — after a task, say "save that as *morning setup*"; later "run morning setup" replays it instantly without the AI. If the screen changed, the planner takes over and finishes.
+
+**Safety**
+- You always win: move the mouse or press **Esc twice** and the current task stops
+- Asks before sending, deleting, buying, typing into password fields, or opening/typing into a command shell
+- Stays inside the task; won't improvise workarounds — asks instead
+- Echo guard: the mic is muted while hallflame speaks, so it doesn't hear itself
 
 ## Quick start
 
-Requires Windows 10/11 and Python 3.11+. Use headphones so it doesn't hear itself.
+Windows 10/11, Python 3.11+, [uv](https://docs.astral.sh/uv/).
 
 ```powershell
 uv sync --extra dev
-copy .env.example .env   # then add your GEMINI_API_KEY
+copy .env.example .env   # add your GEMINI_API_KEY (free: https://aistudio.google.com/apikey)
 uv run hallflame
 ```
 
-Get a free key at <https://aistudio.google.com/apikey>.
+Then talk, or type in the bar at the top of the screen. Try: *"open Notepad and type 'hello world'"*, *"show me how to change my wallpaper"*, *"open Chrome as Work"*.
+
+## Settings (`.env`)
+
+| Setting | Default | |
+|---|---|---|
+| `HALLFLAME_VOICE` | `Aoede` | female voices: Aoede, Kore, Leda, Zephyr |
+| `HALLFLAME_TALK` | `brief` | `brief`, `chatty`, `silent` |
+| `HALLFLAME_ECHO_GUARD` | `on` | turn off with headphones if you want to interrupt by voice |
+| `HALLFLAME_PLANNER` | `gemini` | `gemini`, `claude`, `openai`, `ollama` |
+| `HALLFLAME_PLANNER_MODEL` | `gemini-3.5-flash` | fallbacks in `HALLFLAME_PLANNER_FALLBACKS` |
+| `HALLFLAME_SPEED` | `fast` | `careful` = screenshot + check every step |
+
+## Tests
+
+```powershell
+uv run pytest                 # unit tests (no desktop, no network)
+uv run pytest -m desktop      # drives a throwaway test window on your desktop
+uv run pytest -m live -s      # end-to-end with real Gemini models (uses your key)
+uv run pytest -m ""           # everything
+```
+
+Desktop and live tests only ever touch their own temporary test form.
 
 ## Layout
 
 ```
 src/hallflame/
-  voice/live.py        Gemini Live session (mic, speaker, tool calls)
-  agent/core.py        runs tools safely on a UI Automation thread
-  agent/tools.py       tool schema + system prompt
-  perception/uia.py    foreground window → numbered element list
-  executor/actions.py  click / type / hotkey / scroll / open_app
-  safety/gate.py       which actions need approval
-  safety/takeover.py   mouse takeover + double-Esc
-  overlay/window.py    always-on-top status pill
+  voice/live.py         Gemini Live session (mic, speaker, captions)
+  voice/echo.py         echo guard
+  agent/assistant.py    voice tools: do_task, add_to_task, stop, routines
+  agent/planner.py      look → act → verify loop, progress log, stuck detection
+  agent/backends.py     Gemini / Claude / OpenAI-compatible (Ollama) adapters
+  agent/core.py         runs actions safely; guide mode; speed modes; highlights
+  agent/workflows.py    record, save, replay routines
+  agent/tools.py        prompts + tool schemas
+  perception/uia.py     app → numbered elements with values, states, focus
+  perception/screen.py  window screenshots, DPI handling
+  executor/actions.py   click / type / scroll / windows / Chrome
+  executor/win32.py     SendInput (exact Unicode typing), window control
+  safety/gate.py        what needs approval
+  safety/takeover.py    mouse takeover + double-Esc
+  overlay/window.py     status bar
+  overlay/drawings.py   on-screen highlights, arrows, labels
 ```
 
 ## License

@@ -13,6 +13,9 @@ dependencies = [
   "uiautomation>=2.0.20",
   "pynput>=1.7",
   "PySide6>=6.6",
+  "pillow>=10",
+  "anthropic>=2.23.0",
+  "openai>=3.74.1",
 ]
 
 [project.optional-dependencies]
@@ -30,3 +33,8 @@ packages = ["src/hallflame"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+markers = [
+  "desktop: drives a real throwaway window on the Windows desktop (run with -m desktop)",
+  "live: calls real AI models with GEMINI_API_KEY (run with -m live)",
+]
+addopts = "-m 'not desktop and not live'"

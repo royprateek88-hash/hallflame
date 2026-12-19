@@ -3,18 +3,46 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
 from dotenv import load_dotenv
+
+
+def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
+    v = os.getenv(name, default).strip().lower()
+    return v if v in allowed else default
+
+
+def _flag(name: str, default: bool) -> bool:
+    v = os.getenv(name)
+    return default if v is None else v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _default_workflows() -> Path:
+    return Path.home() / ".hallflame" / "workflows"
 
 
 @dataclass(frozen=True)
 class Settings:
     api_key: str
     live_model: str = "gemini-3.1-flash-live-preview"
-    voice: str = "Puck"
-    speed: str = "fast"  # "fast" | "careful"
-    talk: str = "brief"  # "brief" | "chatty" | "silent"
+    voice: str = "Aoede"  # female; others: Kore, Leda, Zephyr
+    speed: str = "fast"   # "fast" | "careful"
+    talk: str = "brief"   # "brief" | "chatty" | "silent"
+    echo_guard: bool = True  # mute the mic while hallflame is speaking
+
+    # Task brain
+    planner_provider: str = "gemini"  # gemini | claude | openai | ollama
+    planner_model: str = "gemini-3.5-flash"
+    planner_fallbacks: tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+    claude_model: str = "claude-opus-5-5"
+    anthropic_api_key: str = ""
+    openai_model: str = "gpt-5.5"
+    openai_api_key: str = ""
+    openai_base_url: str = ""
+
+    workflows_dir: Path = field(default_factory=_default_workflows)
 
     @classmethod
     def load(cls) -> "Settings":
@@ -22,13 +50,21 @@ class Settings:
         key = os.getenv("GEMINI_API_KEY", "").strip()
         if not key:
             raise SystemExit("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.")
-        speed = os.getenv("HALLFLAME_SPEED", "fast").lower()
-        if speed not in ("fast", "careful"):
-            speed = "fast"
+        fallbacks = os.getenv("HALLFLAME_PLANNER_FALLBACKS", ",".join(cls.planner_fallbacks))
         return cls(
             api_key=key,
             live_model=os.getenv("HALLFLAME_LIVE_MODEL", cls.live_model),
             voice=os.getenv("HALLFLAME_VOICE", cls.voice),
-            speed=speed,
-            talk=os.getenv("HALLFLAME_TALK", "brief").lower(),
+            speed=_choice("HALLFLAME_SPEED", "fast", ("fast", "careful")),
+            talk=_choice("HALLFLAME_TALK", "brief", ("brief", "chatty", "silent")),
+            echo_guard=_flag("HALLFLAME_ECHO_GUARD", True),
+            planner_provider=_choice("HALLFLAME_PLANNER", "gemini", ("gemini", "claude", "openai", "ollama")),
+            planner_model=os.getenv("HALLFLAME_PLANNER_MODEL", cls.planner_model),
+            planner_fallbacks=tuple(m.strip() for m in fallbacks.split(",") if m.strip()),
+            claude_model=os.getenv("HALLFLAME_CLAUDE_MODEL", cls.claude_model),
+            anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", ""),
+            openai_model=os.getenv("HALLFLAME_OPENAI_MODEL", cls.openai_model),
+            openai_api_key=os.getenv("OPENAI_API_KEY", ""),
+            openai_base_url=os.getenv("HALLFLAME_OPENAI_BASE_URL", ""),
+            workflows_dir=Path(os.getenv("HALLFLAME_WORKFLOWS_DIR", str(_default_workflows()))),
         )

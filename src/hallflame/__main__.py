@@ -12,15 +12,24 @@ from hallflame.config import Settings
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
+    for noisy in ("httpx", "google_genai", "google_genai.models", "comtypes"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     settings = Settings.load()
 
     from PySide6.QtWidgets import QApplication
 
+    from hallflame.agent.assistant import Assistant
+    from hallflame.agent.backends import make_backend
     from hallflame.agent.core import Agent
+    from hallflame.agent.planner import Planner
+    from hallflame.agent.workflows import Recorder, Store
+    from hallflame.overlay.drawings import DrawLayer
     from hallflame.overlay.window import Overlay
+    from hallflame.perception.screen import make_dpi_aware
     from hallflame.safety.takeover import TakeoverWatcher
     from hallflame.voice.live import LiveVoice
 
+    make_dpi_aware()
     app = QApplication(sys.argv)
     loop = asyncio.new_event_loop()
     pending: dict[str, asyncio.Future] = {}
@@ -37,13 +46,18 @@ def main() -> None:
             loop.call_soon_threadsafe(fut.set_result, ok)
 
     status = lambda text: overlay.status_changed.emit(text)  # noqa: E731
-    agent = Agent(ask_approval, status, speed=settings.speed)
-    voice = LiveVoice(settings, agent, on_caption=lambda t: status(f'"{t[-80:]}"'))
+    drawings = DrawLayer()
+    agent = Agent(ask_approval, status, speed=settings.speed, draw=drawings.shapes_changed.emit)
+    planner = Planner(agent, make_backend(settings))
+    planner.recorder = Recorder(agent)
+    assistant = Assistant(agent, planner, Store(settings.workflows_dir))
+    voice = LiveVoice(settings, assistant, on_caption=lambda t: status(f'"{t[-80:]}"'))
 
-    def pause(why: str) -> None:
-        if not agent.paused.is_set():
-            agent.paused.set()
-            status(f"Paused — {why}")
+    def takeover(why: str) -> None:
+        if agent.task_running and not agent.cancel.is_set():
+            agent.cancel.set()
+            decide(False)
+            status(f"Stopped — {why}. Your turn.")
 
     def resume() -> None:
         agent.paused.clear()
@@ -61,8 +75,8 @@ def main() -> None:
     overlay.set_decision_handler(decide)
     overlay.show()
 
-    watcher = TakeoverWatcher(on_pause=pause, on_stop=lambda: overlay.status_changed.emit("Stopping") or app.quit())
-    watcher.agent_acting = agent.acting
+    watcher = TakeoverWatcher(on_takeover=takeover, is_task_running=lambda: agent.task_running,
+                              is_agent_busy=agent.agent_busy)
     watcher.start()
 
     def run_loop() -> None:

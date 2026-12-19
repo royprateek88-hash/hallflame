@@ -44,6 +44,17 @@ An open-source, Windows-first agent you **talk to** that controls your PC in rea
 
 ## Roadmap
 
-- **v0.1** — Gemini Live voice + text; act in Notepad, Explorer, Settings; overlay with status + stop; double-Esc; mouse takeover; approval gate.
-- **v0.2** — Guide mode (on-screen drawings), start-early streaming, speed modes, more planner adapters.
-- **v0.3** — Teach-once / replay workflows; browser DOM perception.
+- **v0.1 ✅** — Gemini Live voice + text; act in apps; overlay with status + stop; double-Esc; mouse takeover; approval gate.
+- **v0.2 ✅** — Two-brain design (voice + vision planner with look → act → verify); guide mode with on-screen
+  highlights/arrows/labels; start-early + add details mid-task; fast/careful speed modes; planner adapters
+  (Gemini with fallback, Claude, OpenAI-compatible/Ollama); echo guard; female voice.
+- **v0.3 ✅** — Teach-once / replay routines (with planner fallback); browser pages read via accessibility tree
+  + screenshots.
+
+### Known limits
+- Browser *DOM* access (Chrome DevTools Protocol) isn't used: Chrome blocks remote debugging on your normal
+  profile, so pages are read through accessibility + screenshots instead.
+- Echo guard is half-duplex: while hallflame speaks you can't interrupt by voice (use Stop / double-Esc,
+  or turn the guard off with headphones).
+- Drawing overlay assumes one DPI scale across monitors.
+- Claude/OpenAI/Ollama planners are covered by unit tests only (no keys to run them live).

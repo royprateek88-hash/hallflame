@@ -1,0 +1,134 @@
+"""The task brain: observe → decide one action → act → verify, until done.
+
+Model-agnostic: talks to a `backends.Backend` (Gemini, Claude, OpenAI-compatible / Ollama),
+separate from the Live voice model, which is good at talking but weak at multi-step work.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+
+from hallflame.agent.backends import Backend, ToolCall, Turn
+from hallflame.agent.core import Agent
+from hallflame.agent.tools import GUIDE_PROMPT
+
+log = logging.getLogger(__name__)
+
+MAX_STEPS = 30
+KEEP_SCREENSHOTS = 1  # only the latest image stays in history (cost + focus)
+KEEP_STATES = 2       # full screen-state text kept for the last N turns
+
+
+class Planner:
+    def __init__(self, agent: Agent, backend: Backend, recorder=None):
+        self.agent = agent
+        self.backend = backend
+        self.recorder = recorder  # optional workflows.Recorder (teach-once / replay)
+
+    async def run(self, task: str, mode: str = "do") -> str:
+        self.agent.cancel.clear()
+        self.agent.paused.clear()
+        self.agent.take_instructions()  # drop stale follow-ups
+        self.agent.mode = "guide" if mode == "guide" else "do"
+        self.agent.task_running = True
+        try:
+            return await self._run(task)
+        finally:
+            self.agent.task_running = False
+            self.agent.mode = "do"
+            self.agent.clear_drawings()
+
+    async def _run(self, task: str) -> str:
+        agent = self.agent
+        history: list[Turn] = []
+        recent: list[str] = []
+        progress: list[str] = []
+        pending: list[tuple[ToolCall, str]] = []
+        nudge = ""
+        last_result = ""
+        mode_text = GUIDE_PROMPT if agent.mode == "guide" else ""
+        if self.recorder:
+            self.recorder.start(task)
+
+        for step in range(1, MAX_STEPS + 1):
+            if (b := agent.blocked()):
+                return self._finish(b, False)
+
+            agent.status("Looking" if step == 1 else f"Checking (step {step})")
+            want_shot = True if last_result.startswith("waited 0") else None
+            obs = await agent.observe(with_screenshot=want_shot, step=step, hint=last_result)
+            for extra in agent.take_instructions():
+                progress.append(f"User added: {extra}")
+
+            note = ""
+            if len(recent) >= 3 and len(set(recent[-3:])) == 1:
+                note = ("\n\nWARNING: your last 3 actions were identical and the screen did not change. "
+                        "That approach is not working — do something different or ask_user.")
+            done_so_far = "\n".join(progress[-12:]) or "(nothing yet)"
+            text = (f"{mode_text}TASK: {task}\n\nProgress so far:\n{done_so_far}\n\n"
+                    f"Current state (step {step}):\n{obs.text}{note}{nudge}")
+            nudge = ""
+            history.append(Turn(role="user", text=text, image=obs.jpeg, tool_results=pending))
+            _shrink(history)
+
+            reply = await self.backend.next_actions(history)
+            history.append(reply)
+            pending = []
+            if not reply.tool_calls:
+                nudge = "\n\nRespond with exactly one tool call."
+                continue
+
+            for call in reply.tool_calls:
+                args = dict(call.args)
+                if call.name == "done":
+                    ok = bool(args.get("success", True))
+                    agent.status("Done" if ok else "Couldn't finish")
+                    return self._finish(("done: " if ok else "failed: ") + str(args.get("summary", "")), ok)
+                if call.name == "ask_user":
+                    agent.status("Question for you")
+                    return self._finish("question for the user: " + str(args.get("question", "")), False)
+
+                why = str(args.pop("why", ""))
+                result = await agent.call(call.name, args)
+                if self.recorder:
+                    self.recorder.record(call.name, args, result)
+                recent.append(_fingerprint(call.name, args, obs.text))
+                progress.append(f"{len(progress) + 1}. {call.name} {_short(args)} — {why} → "
+                                f"{result.splitlines()[0][:140] if result else ''}")
+                pending.append((call, result))
+                last_result = result
+                if agent.blocked():
+                    break
+        return self._finish(f"failed: gave up after {MAX_STEPS} steps without finishing", False)
+
+    def _finish(self, result: str, success: bool) -> str:
+        if self.recorder:
+            self.recorder.finish(success)
+        return result
+
+
+def _short(args: dict) -> str:
+    return "{" + ", ".join(f"{k}={str(v)[:60]!r}" for k, v in args.items()) + "}"
+
+
+def _fingerprint(name: str, args: dict, screen_text: str) -> str:
+    h = hashlib.sha1(screen_text.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"{name}:{sorted((k, str(v)) for k, v in args.items())}:{h}"
+
+
+def _shrink(history: list[Turn]) -> None:
+    """Keep only the latest screenshot and the last few full screen states."""
+    seen_img = seen_state = 0
+    for turn in reversed(history):
+        if turn.role != "user":
+            continue
+        if turn.image is not None:
+            seen_img += 1
+            if seen_img > KEEP_SCREENSHOTS:
+                turn.image = None
+        if turn.text and "Current state (step" in turn.text:
+            seen_state += 1
+            if seen_state > KEEP_STATES:
+                window = next((ln for ln in turn.text.splitlines() if ln.startswith("Window:")), "")
+                turn.text = f"[older state: {window}]"
