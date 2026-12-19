@@ -199,11 +199,12 @@ class ClaudeBackend:
 
 class OpenAIBackend:
     def __init__(self, model: str, api_key: str | None = None, base_url: str | None = None,
-                 provider: str = "openai"):
+                 provider: str = "openai", vision: bool = True):
         import openai
 
         self.name = f"{provider}:{model}"
         self.model = model
+        self.vision = vision  # text-only models get the accessibility tree without screenshots
         # no SDK retries: on a rate limit we'd rather fall back to another provider immediately
         self.client = openai.AsyncOpenAI(api_key=api_key or "ollama", base_url=base_url, max_retries=0,
                                          timeout=REQUEST_TIMEOUT)
@@ -219,6 +220,10 @@ class OpenAIBackend:
                 continue
             for c, r in turn.tool_results:
                 msgs.append({"role": "tool", "tool_call_id": c.id, "content": r})
+            if not self.vision:
+                note = "\n(You can't see screenshots: rely on the element list; don't use click_at or point_at.)"
+                msgs.append({"role": "user", "content": (turn.text or "(continue)") + note})
+                continue
             content: list[dict] = [{"type": "text", "text": turn.text or "(continue)"}]
             if turn.image:
                 b64 = base64.b64encode(turn.image).decode()
@@ -243,6 +248,7 @@ class OpenAIBackend:
 
 
 GROQ_URL = "https://api.groq.com/openai/v1"
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1"
 
 
 class ChainBackend:
@@ -307,11 +313,19 @@ def make_backend(settings) -> Backend:
     if provider in ("openai", "ollama"):
         base = settings.openai_base_url or ("http://localhost:11434/v1" if provider == "ollama" else None)
         return OpenAIBackend(settings.openai_model, settings.openai_api_key or None, base, provider)
-    if provider in ("groq", "auto") and settings.groq_api_key:
-        groq = OpenAIBackend(settings.groq_model, settings.groq_api_key, GROQ_URL, "groq")
+    extras = {}
+    if settings.nvidia_api_key:
+        extras["nvidia"] = OpenAIBackend(settings.nvidia_model, settings.nvidia_api_key, NVIDIA_URL, "nvidia",
+                                         vision=settings.nvidia_vision)
+    if settings.groq_api_key:
         # Groq's free plan is very fast but tiny (100 requests/day, 8,000 tokens/minute ≈ 1-2 planner steps a
-        # minute), so by default it's the backup for when Gemini's free quota runs out.
-        return ChainBackend([groq, gemini] if provider == "groq" else [gemini, groq])
-    if provider == "groq":
-        raise SystemExit("HALLFLAME_PLANNER=groq needs GROQ_API_KEY in .env")
+        # minute), so it goes last unless chosen explicitly.
+        extras["groq"] = OpenAIBackend(settings.groq_model, settings.groq_api_key, GROQ_URL, "groq")
+    if provider in ("groq", "nvidia"):
+        if provider not in extras:
+            raise SystemExit(f"HALLFLAME_PLANNER={provider} needs {provider.upper()}_API_KEY in .env")
+        first = extras.pop(provider)
+        return ChainBackend([first, gemini, *extras.values()])
+    if provider == "auto" and extras:
+        return ChainBackend([gemini, *extras.values()])  # Gemini first; others take over when its quota runs out
     return gemini

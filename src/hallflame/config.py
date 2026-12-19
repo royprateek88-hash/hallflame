@@ -36,6 +36,9 @@ class Settings:
     planner_provider: str = "auto"  # auto (Gemini, Groq as backup) | groq | gemini | claude | openai | ollama
     groq_api_key: str = ""
     groq_model: str = "qwen/qwen3.8-27b"  # vision + tool calls on Groq's free tier
+    nvidia_api_key: str = ""
+    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"  # text-only; 2/3 in bench (lightning: 1/3)
+    nvidia_vision: bool = False  # True for nvidia/nemotron-3.5-super-vl-120b-a12b (screenshots)
     planner_model: str = "gemini-3.5-flash-lite"  # fastest accurate model in benchmarks (scripts/bench_planner.py)
     planner_fallbacks: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-3.5-flash")
     claude_model: str = "claude-opus-5-5"
@@ -61,7 +64,10 @@ class Settings:
             talk=_choice("HALLFLAME_TALK", "brief", ("brief", "chatty", "silent")),
             echo_guard=_flag("HALLFLAME_ECHO_GUARD", True),
             planner_provider=_choice("HALLFLAME_PLANNER", "auto",
-                                     ("auto", "groq", "gemini", "claude", "openai", "ollama")),
+                                     ("auto", "groq", "nvidia", "gemini", "claude", "openai", "ollama")),
+            nvidia_api_key=os.getenv("NVIDIA_API_KEY", "").strip(),
+            nvidia_model=os.getenv("HALLFLAME_NVIDIA_MODEL", cls.nvidia_model),
+            nvidia_vision=_flag("HALLFLAME_NVIDIA_VISION", "-vl-" in os.getenv("HALLFLAME_NVIDIA_MODEL", "")),
             groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
             groq_model=os.getenv("HALLFLAME_GROQ_MODEL", cls.groq_model),
             planner_model=os.getenv("HALLFLAME_PLANNER_MODEL", cls.planner_model),

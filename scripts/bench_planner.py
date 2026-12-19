@@ -33,7 +33,7 @@ DEFAULT_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash
 
 async def run_one(settings, model: str, prompt: str, check, tmp: Path):
     from conftest import TestForm
-    from hallflame.agent.backends import GROQ_URL, GeminiBackend, OpenAIBackend
+    from hallflame.agent.backends import GROQ_URL, NVIDIA_URL, GeminiBackend, OpenAIBackend
     from hallflame.agent.core import Agent
     from hallflame.agent.planner import Planner
 
@@ -43,6 +43,9 @@ async def run_one(settings, model: str, prompt: str, check, tmp: Path):
     agent = Agent(approve, lambda _s: None)
     if model.startswith("groq:"):  # e.g. groq:qwen/qwen3.8-27b
         backend = OpenAIBackend(model.removeprefix("groq:"), settings.groq_api_key, GROQ_URL, "groq")
+    elif model.startswith("nvidia:"):  # e.g. nvidia:nvidia/nemotron-3.5-lightning-30b-a3b
+        name = model.removeprefix("nvidia:")
+        backend = OpenAIBackend(name, settings.nvidia_api_key, NVIDIA_URL, "nvidia", vision="-vl-" in name)
     else:
         backend = GeminiBackend(settings.api_key, model, ())
     planner = Planner(agent, backend)
