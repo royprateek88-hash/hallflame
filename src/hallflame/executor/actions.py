@@ -26,10 +26,30 @@ def click(snapshot: Snapshot | None, element_id: int, double: bool = False) -> s
         return f"error: no element [{element_id}] on screen now; look again"
     if win32.ensure_target_focused() is None:
         return "error: couldn't bring the app window to the front"
-    if not double and el.kind in INVOKABLE and _invoke(el.control):
-        return f"clicked {el.describe()}"
-    win32.click_at(*_center(el.rect), double=double)
+    x, y = _center(el.rect)
+    # Real mouse click (visible, like a person) — unless something else is on top of that spot,
+    # in which case press the button through UI Automation instead of clicking the wrong thing.
+    if _hit(el.control, x, y) or double or el.kind not in INVOKABLE or not _invoke(el.control):
+        win32.click_at(x, y, double=double)
     return f"clicked {el.describe()}"
+
+
+def _hit(ctrl, x: int, y: int) -> bool:
+    """Is `ctrl` (or one of its children) what's actually under (x, y)?"""
+    import uiautomation as auto
+
+    try:
+        under = auto.ControlFromPoint(x, y)
+        target = ctrl.GetRuntimeId()
+        for _ in range(6):
+            if under is None:
+                return False
+            if under.GetRuntimeId() == target:
+                return True
+            under = under.GetParentControl()
+    except Exception:
+        return True  # can't tell: a normal click is the best guess
+    return False
 
 
 INVOKABLE = {"ButtonControl", "HyperlinkControl", "MenuItemControl", "SplitButtonControl"}
@@ -224,7 +244,59 @@ def scroll(snapshot: Snapshot | None, direction: str, pages: int = 1, element_id
             "compare the next screenshot to see if anything moved")
 
 
-def open_app(name: str) -> str:
+# Spoken app names → (process names, window-title hints). Used to find an already-open window.
+APPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "notepad": (("notepad.exe",), ("notepad",)),
+    "chrome": (("chrome.exe",), ("google chrome",)),
+    "google chrome": (("chrome.exe",), ("google chrome",)),
+    "edge": (("msedge.exe",), ("microsoft edge",)),
+    "microsoft edge": (("msedge.exe",), ("microsoft edge",)),
+    "firefox": (("firefox.exe",), ("mozilla firefox",)),
+    "explorer": (("explorer.exe",), ("file explorer",)),
+    "file explorer": (("explorer.exe",), ("file explorer",)),
+    "calc": ((), ("calculator",)),
+    "calculator": ((), ("calculator",)),
+    "settings": ((), ("settings",)),
+    "word": (("winword.exe",), (" - word",)),
+    "excel": (("excel.exe",), (" - excel",)),
+    "powerpoint": (("powerpnt.exe",), (" - powerpoint",)),
+    "outlook": (("outlook.exe", "olk.exe"), ("outlook",)),
+    "vs code": (("code.exe",), ("visual studio code",)),
+    "code": (("code.exe",), ("visual studio code",)),
+    "spotify": (("spotify.exe",), ("spotify",)),
+    "teams": (("ms-teams.exe", "teams.exe"), ("microsoft teams",)),
+    "paint": (("mspaint.exe",), (" - paint",)),
+    "whatsapp": (("whatsapp.exe", "whatsapp.root.exe"), ("whatsapp",)),
+}
+
+
+def find_running(name: str) -> tuple[int, str] | None:
+    """An already-open window of the app the user named (None for files, folders, URLs, URIs)."""
+    key = name.strip().lower().removesuffix(".exe")
+    if not key or any(c in key for c in ":/\\") or "." in key:
+        return None
+    procs, hints = APPS.get(key, ((f"{key}.exe",), (key,)))
+    windows = win32.list_windows()
+    for hwnd, title in windows:  # front-most first
+        if procs and win32.process_name(hwnd) in procs:
+            if procs == ("explorer.exe",) and win32.class_name(hwnd) != "CabinetWClass":
+                continue  # explorer.exe also owns the taskbar/desktop
+            return hwnd, title
+    for hwnd, title in windows:
+        t = title.lower()
+        if any(t == h or t.endswith(h) or t.startswith(h) for h in hints):
+            return hwnd, title
+    return None
+
+
+def open_app(name: str, new_window: bool = False) -> str:
+    """Switch to the app if it's already open (like a person would); launch it otherwise."""
+    if not new_window:
+        found = find_running(name)
+        if found:
+            ok = win32.focus(found[0])
+            return (f'"{found[1]}" was already open — switched to it' if ok
+                    else f'"{found[1]}" is already open, but Windows refused to bring it to the front')
     before = {h for h, _t in win32.list_windows()}
     # 'start' resolves App Paths and Start-menu registered names (notepad, explorer, ms-settings:).
     subprocess.Popen(["cmd", "/c", "start", "", name], shell=False)

@@ -120,7 +120,7 @@ def test_agent_gate_and_flash(form, com):
         cancel = _find(snap, "ButtonControl", "Cancel")
         out = await agent.call("click", {"element_id": save.id})
         assert out.startswith("clicked"), out
-        assert drawn and drawn[0][0].kind == "box", "click target is highlighted first"
+        assert drawn and drawn[0][0].kind == "ripple", "a ripple shows where hallflame clicked"
         from hallflame.safety.gate import needs_approval
         assert needs_approval("open_app", {"name": "powershell"}), "guard missing: refusing to run this test"
         r = await agent.call("open_app", {"name": "powershell"})

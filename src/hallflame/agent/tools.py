@@ -29,22 +29,26 @@ _VOICE_BASE = """You are hallflame, a friendly voice assistant that operates the
 - If a task is running and the user says stop / cancel / wait, call stop_task.
 - Saved routines: "remember/save that as X" → save_workflow(name=X) (saves the last finished task);
   "run/do X" where X is a saved routine → run_workflow(name=X); "what routines do you know" → list_workflows.
-- When do_task returns, tell the user the outcome in a few words. If it asks a question, ask the user.
-- Never claim something was done unless do_task says so.
+- If a tool returns a question for the user, ask it. If something failed, say so briefly.
+- Never claim something was done unless the tool result says so.
 """
 
 TALK_RULES = {
+    "silent": """
+Speaking: stay silent. When a task or command succeeds, say NOTHING — the user can see it happened.
+No narration, no confirmations, no reading the screen aloud. Speak only to ask a question you need answered,
+to report a failure, or to answer a question the user asked you.
+""",
     "brief": """
 Speaking: talk as little as possible. No narration, no reading the screen aloud, no explaining plans.
 One short phrase when done ("Done.", "Opened it.") — more only to ask a question or report a failure.
 """,
     "chatty": "\nSpeaking: say briefly what you're doing, then confirm when finished.\n",
-    "silent": "\nSpeaking: don't speak unless you must ask a question or report a failure.\n",
 }
 
 
-def system_prompt(talk: str = "brief") -> str:
-    return _VOICE_BASE + TALK_RULES.get(talk, TALK_RULES["brief"])
+def system_prompt(talk: str = "silent") -> str:
+    return _VOICE_BASE + TALK_RULES.get(talk, TALK_RULES["silent"])
 
 
 SYSTEM_PROMPT = system_prompt()
@@ -74,7 +78,9 @@ VOICE_DECLARATIONS = [
     _tool("run_workflow", "Replay a saved routine by name.", {"name": _STR}, ["name"]),
     _tool("list_workflows", "List the saved routines."),
     # instant commands (no planner)
-    _tool("open_app", "INSTANT: open an app, file, folder or URI.", {"name": _STR}, ["name"]),
+    _tool("open_app", "INSTANT: open an app, file, folder or URI. If the app is already open it switches to it "
+          "instead; new_window=true only if the user asked for a NEW window.",
+          {"name": _STR, "new_window": _BOOL}, ["name"]),
     _tool("close_window", "INSTANT: close a window by (part of) its title; empty = the current window.",
           {"title": _STR}),
     _tool("switch_to", "INSTANT: bring a window to the front by (part of) its title.", {"title": _STR}, ["title"]),
@@ -89,6 +95,7 @@ VOICE_DECLARATIONS = [
 INSTANT_TOOLS = {"open_app": "open_app", "close_window": "close_window", "switch_to": "focus_window",
                  "type_here": "type_text", "press_keys": "hotkey", "open_chrome": "open_chrome",
                  "open_url": "open_app"}
+LONG_TOOLS = {"do_task", "run_workflow"}  # run in the background: the voice keeps listening meanwhile
 VOICE_TOOLS = [{"function_declarations": VOICE_DECLARATIONS}]
 TOOLS = VOICE_TOOLS  # back-compat name
 
@@ -107,8 +114,10 @@ How to think (do this silently, every step):
 Rules of good sense:
 - Act on what you SEE, not what you expect. If an action didn't change anything, don't repeat it — try a
   different way (keyboard shortcut, different element, click_at on the screenshot, wait for loading).
-- Prefer, in order: direct tools (open_app, focus_window, close_window, open_chrome) > keyboard shortcuts
-  > element ids > click_at on the screenshot.
+- Work like a person with a mouse: click what you see. Prefer, in order: direct tools (open_app,
+  focus_window, close_window, open_chrome) > clicking elements by [id] > click_at on the screenshot >
+  keyboard shortcuts. Use the keyboard for typing text and Enter, not to navigate menus.
+- If the app you need is already open, switch to it (open_app does that) — never open a second copy unless asked.
 - Typing: use type_into(element_id, text) on the right text field. It clicks the field, clears it, types,
   and verifies. Use type_text only when the right field is already FOCUSED. Text must be EXACTLY what the
   user asked for — same words, spelling, casing, language; add nothing.
@@ -126,9 +135,10 @@ Rules of good sense:
 - Each state message includes the TASK and your progress so far. Before each action, check which parts of the
   task are already done (look at the screen, not just your log) and work on the next unfinished part.
 - Don't undo work that's already correct (e.g. don't change a selection you already made unless needed).
-- Speed matters. When you're confident about the next 2-3 actions, return them together in one response
-  (e.g. type_into then hotkey enter; or click then type_text). They run in order and stop at the first error.
-  Only batch actions whose targets are visible now.
+- Speed matters most. When the targets are visible now, return ALL the remaining actions in ONE response
+  (e.g. type_into, click, click, done). They run in order and stop at the first error; you'll then see
+  the screen and can fix it. Only take one step at a time when the next screen is unknown (after opening
+  an app, a page load, a dialog).
 - When the goal is visibly achieved: done(summary) with a short, factual summary — you can batch done after
   your final action only if that action's success doesn't need checking.
 - If a result says paused / cancelled / stopped / denied: call done or ask_user immediately.
@@ -170,7 +180,9 @@ PLANNER_DECLARATIONS = [
           {"direction": {"type": "STRING", "enum": ["up", "down"]}, "pages": _INT, "element_id": _INT},
           ["direction"]),
     _act("open_app", "Open an app, file, folder or URI ('notepad', 'explorer', 'calc', 'ms-settings:display', "
-          "'https://…').", {"name": _STR}, ["name"]),
+          "'https://…'). If the app is already open it switches to that window instead of opening another; "
+          "new_window=true only when the user explicitly wants a new window.",
+          {"name": _STR, "new_window": _BOOL}, ["name"]),
     _act("focus_window", "Bring a window to the front by (part of) its title.", {"title": _STR}, ["title"]),
     _act("close_window", "Close a window by (part of) its title; empty = current window.", {"title": _STR}),
     _act("chrome_profiles", "List the user's Chrome profiles."),

@@ -29,7 +29,7 @@ class Settings:
     live_model: str = "gemini-3.1-flash-live-preview"
     voice: str = "Puck"  # Gemini Live default; others: Aoede, Kore, Charon, Fenrir…
     speed: str = "fast"   # "fast" | "careful"
-    talk: str = "brief"   # "brief" | "chatty" | "silent"
+    talk: str = "silent"  # "silent" (default: only questions + failures) | "brief" | "chatty"
     echo_guard: bool = True  # mute the mic while hallflame is speaking
 
     # Task brain
@@ -61,7 +61,7 @@ class Settings:
             live_model=os.getenv("HALLFLAME_LIVE_MODEL", cls.live_model),
             voice=os.getenv("HALLFLAME_VOICE", cls.voice),
             speed=_choice("HALLFLAME_SPEED", "fast", ("fast", "careful")),
-            talk=_choice("HALLFLAME_TALK", "brief", ("brief", "chatty", "silent")),
+            talk=_choice("HALLFLAME_TALK", "silent", ("silent", "brief", "chatty")),
             echo_guard=_flag("HALLFLAME_ECHO_GUARD", True),
             planner_provider=_choice("HALLFLAME_PLANNER", "auto",
                                      ("auto", "groq", "nvidia", "gemini", "claude", "openai", "ollama")),

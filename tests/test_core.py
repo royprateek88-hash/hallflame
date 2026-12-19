@@ -97,8 +97,9 @@ def test_voice_prompt():
     from hallflame.agent.tools import system_prompt
 
     assert "word for word" in system_prompt()
+    assert "say NOTHING" in system_prompt(), "default: no confirmation after tasks"
     assert "as little as possible" in system_prompt("brief")
-    assert system_prompt("nonsense") == system_prompt("brief")
+    assert system_prompt("nonsense") == system_prompt("silent")
 
 
 def test_takeover_only_real_moves_during_task():
@@ -128,3 +129,16 @@ def test_stuck_fingerprint_and_history_trim():
     assert [t.image is not None for t in hist] == [False, False, False, True]
     assert hist[0].text == "[older state: Window: W0]"
     assert hist[3].text.startswith("TASK")
+
+
+def test_single_esc_hushes_double_esc_cancels():
+    from hallflame.safety.takeover import TakeoverWatcher
+
+    fired, hushed = [], []
+    w = TakeoverWatcher(fired.append, lambda: True, lambda: False, on_esc=lambda: hushed.append(1))
+    w.handle_esc()
+    assert hushed == [1] and not fired
+    w.handle_esc()
+    assert fired == ["you pressed Esc twice"]
+    w.handle_esc(injected=True)
+    assert len(hushed) == 2, "hallflame's own key presses are ignored"

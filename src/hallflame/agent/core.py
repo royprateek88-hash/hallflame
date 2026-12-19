@@ -184,9 +184,6 @@ class Agent:
             if not approved:
                 return f"denied: the user did not approve '{reason}'. Don't try another way to do it."
 
-        if target_rect and name in ("click", "click_at", "type_into"):
-            self._flash(target_rect, "")  # show what we're about to touch, like Skydive's overlay
-
         self._status(_describe(name, args, target_name))
         self.acting.set()
         try:
@@ -198,8 +195,18 @@ class Agent:
             self.acting.clear()
             self.last_action_end = time.monotonic()
         log.info("%s %s -> %s", name, args, result)
+        if target_rect and name in ("click", "click_at") and not result.startswith("error"):
+            self._ripple(target_rect)  # a ripple where hallflame clicked
         self._log_step(name, args, target_name, result)
         return result
+
+    def _ripple(self, rect) -> None:
+        from hallflame.overlay.drawings import RIPPLE_SECONDS
+        from hallflame.overlay.shapes import Shape
+
+        left, top, right, bottom = rect
+        self.draw([Shape("ripple", (left + right) / 2, (top + bottom) / 2,
+                         expires=time.monotonic() + RIPPLE_SECONDS)], replace=False)
 
     def _flash(self, rect, text: str, ttl: float = HIGHLIGHT_SECONDS) -> None:
         from hallflame.overlay.shapes import Shape
@@ -250,7 +257,7 @@ def _dispatch(name: str, args: dict, snapshot, shot) -> str:
             return actions.scroll(snapshot, a.get("direction", "down"), int(a.get("pages", 1)),
                                   int(eid) if eid is not None else None)
         case "open_app":
-            return actions.open_app(a["name"])
+            return actions.open_app(a["name"], bool(a.get("new_window", False)))
         case "wait":
             return actions.wait(float(a.get("seconds", 1)))
         case "focus_window":

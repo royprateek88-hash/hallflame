@@ -15,8 +15,9 @@ class TakeoverWatcher:
     MOVE_THRESHOLD_PX = 25  # ignore tiny jitters / touchpad noise
 
     def __init__(self, on_takeover: Callable[[str], None], is_task_running: Callable[[], bool],
-                 is_agent_busy: Callable[[], bool]):
+                 is_agent_busy: Callable[[], bool], on_esc: Callable[[], None] | None = None):
         self._on_takeover = on_takeover
+        self._on_esc = on_esc or (lambda: None)  # single Esc: hush hallflame's voice
         self._running = is_task_running
         self._busy = is_agent_busy
         self._last_esc = 0.0
@@ -37,6 +38,7 @@ class TakeoverWatcher:
     def handle_esc(self, injected: bool = False) -> None:
         if injected:
             return
+        self._on_esc()
         now = time.monotonic()
         if now - self._last_esc < self.DOUBLE_ESC_WINDOW:
             self._on_takeover("you pressed Esc twice")

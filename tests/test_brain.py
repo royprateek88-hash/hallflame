@@ -419,19 +419,76 @@ def test_gemini_falls_back_when_busy():
 # ------------------------------------------------------------------ echo guard
 
 def test_echo_guard():
-    from hallflame.voice.echo import EchoGuard
+    from hallflame.voice.echo import BARGE_CHUNKS, EchoGuard
 
-    g = EchoGuard(enabled=True, out_rate=24_000)
+    talking = [False]
+    barged = []
+    g = EchoGuard(enabled=True, speaking=lambda: talking[0], on_barge_in=lambda: barged.append(1))
     chunk = b"\x01\x02" * 800
-    assert g.filter(chunk) == chunk
-    g.on_playback(24_000)  # one second of speech queued
-    assert g.speaking and g.filter(chunk) == bytes(len(chunk))
-    g.on_interrupted()
-    time.sleep(0.4)
-    assert g.filter(chunk) == chunk
-    off = EchoGuard(enabled=False)
-    off.on_playback(24_000)
-    assert off.filter(chunk) == chunk
+    assert g.filter(chunk, level=400) == chunk, "not speaking: mic passes through"
+    talking[0] = True
+    for _ in range(10):  # hallflame's own voice echoing back at a steady level → muted
+        assert g.filter(chunk, level=400) == bytes(len(chunk))
+    assert not barged
+    out = [g.filter(chunk, level=5000) for _ in range(BARGE_CHUNKS)]  # the user talks over it, loudly
+    assert barged == [1]
+    assert out[-1] == chunk * BARGE_CHUNKS, "the held start of the user's words is sent too"
+    assert g.filter(chunk, level=400) == chunk, "after a barge-in the mic stays open"
+    g.new_reply()
+    assert g.filter(chunk, level=400) == bytes(len(chunk)), "guarded again for the next reply"
+    off = EchoGuard(enabled=False, speaking=lambda: True)
+    assert off.filter(chunk, level=400) == chunk
+
+
+def test_player_flush_is_instant():
+    from hallflame.voice.echo import Player
+
+    p = Player(24_000)
+    p.write(b"\x00\x01" * 24_000)  # one second queued
+    assert p.pending_seconds == pytest.approx(1.0)
+    p.flush()
+    assert p.pending_seconds == 0
+    out = bytearray(960)
+    p.write(b"\x05\x00" * 100)
+    p._callback(memoryview(out), 480, None, None)
+    assert bytes(out[:200]) == b"\x05\x00" * 100 and bytes(out[200:]) == bytes(760)
+
+
+def test_voice_never_answers_a_cancelled_call():
+    from hallflame.voice.live import LiveVoice, voice_tools
+
+    decls = {d["name"]: d for d in voice_tools(True)[0]["function_declarations"]}
+    assert decls["do_task"]["behavior"] == "NON_BLOCKING" and "behavior" not in decls["open_app"]
+
+    class Session:
+        def __init__(self):
+            self.responses, self.texts = [], []
+
+        async def send_tool_response(self, function_responses):
+            self.responses += function_responses
+
+        async def send_client_content(self, turns, turn_complete):
+            self.texts.append(turns.parts[0].text)
+
+    class FC:
+        def __init__(self, id_, name):
+            self.id, self.name = id_, name
+
+    lv = LiveVoice.__new__(LiveVoice)
+    lv.non_blocking, lv._cancelled = True, set()
+    lv.settings = type("S", (), {"talk": "silent"})()
+    s = Session()
+    lv._session = s
+    run(lv._replier(s, FC("a", "do_task"))("done: ok"))
+    assert [r.id for r in s.responses] == ["a"] and s.responses[0].scheduling is not None
+    lv._cancelled.add("b")
+    run(lv._replier(s, FC("b", "do_task"))("done: saved"))
+    assert [r.id for r in s.responses] == ["a"], "cancelled call must not be answered (server closes with 1008)"
+    assert "do_task finished: done: saved" in s.texts[-1]
+    new = Session()
+    lv._session = new  # reconnected while the task ran
+    run(lv._replier(s, FC("c", "open_app"))("opened"))
+    assert not new.responses and new.texts, "after a reconnect the result is told as text"
 
 
 def test_settings_from_env(monkeypatch):
@@ -522,3 +579,27 @@ def test_chain_backend_falls_through_and_gives_new_provider_a_fresh_view():
     run(chain.next_actions(history))
     assert len(a.seen) == 2, "a is cooling down, so it isn't retried"
     assert [t.raw for t in b.seen[1] if t.role == "model"] == ["b-raw"], "b sees its own turns only"
+
+
+def test_open_app_switches_to_running_window(monkeypatch):
+    from hallflame.executor import actions, win32
+
+    windows = [(1, "notes.txt - Notepad"), (2, "Inbox - Google Chrome"), (3, "Downloads - File Explorer")]
+    procs = {1: "notepad.exe", 2: "chrome.exe", 3: "explorer.exe"}
+    monkeypatch.setattr(win32, "list_windows", lambda: windows)
+    monkeypatch.setattr(win32, "process_name", lambda h: procs[h])
+    monkeypatch.setattr(win32, "class_name", lambda h: "CabinetWClass")
+    focused, launched = [], []
+    monkeypatch.setattr(win32, "focus", lambda h: focused.append(h) or True)
+    monkeypatch.setattr(actions.subprocess, "Popen", lambda *a, **k: launched.append(a))
+    monkeypatch.setattr(actions.time, "sleep", lambda s: None)
+
+    assert "already open" in actions.open_app("Notepad") and focused == [1]
+    assert "already open" in actions.open_app("chrome") and focused == [1, 2]
+    assert "already open" in actions.open_app("file explorer") and focused == [1, 2, 3]
+    assert not launched
+    actions.open_app("notepad", new_window=True)
+    actions.open_app("https://youtube.com")
+    actions.open_app("ms-settings:display")
+    assert len(launched) == 3, "new_window, URLs and URIs always launch"
+    assert actions.find_running("excel") is None

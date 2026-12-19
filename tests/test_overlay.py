@@ -1,4 +1,4 @@
-"""The floating bar: states, steps, approval, typed commands (rendered offscreen, never shown)."""
+"""The floating flame: compact, no commentary, text only when needed (rendered offscreen, never shown)."""
 
 import sys
 
@@ -14,34 +14,45 @@ def app():
     return QApplication.instance() or QApplication(sys.argv)
 
 
-def _overlay(**kw):
+def _overlay():
     from hallflame.overlay.window import Overlay
 
-    calls = {"text": [], "stop": 0, "mute": []}
+    calls = {"text": [], "stop": 0, "mute": [], "hush": 0}
     o = Overlay(on_text=calls["text"].append,
                 on_stop=lambda: calls.__setitem__("stop", calls["stop"] + 1),
-                on_mute=calls["mute"].append, **kw)
+                on_mute=calls["mute"].append,
+                on_hush=lambda: calls.__setitem__("hush", calls["hush"] + 1))
     return o, calls
 
 
-def test_states_and_stop_button(app):
+def test_compact_when_idle_and_no_commentary(app):
+    o, _ = _overlay()
+    idle_width = o.width()
+    assert idle_width < 90, f"idle bar should be just the flame, got {idle_width}px"
+    o.status_changed.emit('Clicking "Save"')       # routine progress: not shown
+    o.caption_changed.emit('You: "open notepad"')  # captions: not shown
+    o.steps_changed.emit(["Opened Notepad"])       # steps: not shown
+    assert o.text.isHidden() and o.width() == idle_width
+    o.status_changed.emit("Error: couldn't find the Save button")  # problems: shown
+    assert not o.text.isHidden()
+
+
+def test_stop_button_only_while_working(app):
     o, calls = _overlay()
-    assert o.stop.isHidden(), "no stop button while idle"
+    assert o.stop.isHidden()
     o.state_changed.emit("working")
     assert not o.stop.isHidden() and o.orb.state == "working"
     o.stop.click()
     assert calls["stop"] == 1
-    o.state_changed.emit("listening")
-    assert o.stop.isHidden() and o.orb.state == "listening"
+    o.state_changed.emit("idle")
+    assert o.stop.isHidden()
 
 
-def test_steps_show_progress_and_failures(app):
+def test_controls_appear_on_hover(app):
     o, _ = _overlay()
-    o.state_changed.emit("working")
-    o.steps_changed.emit(["Opening Notepad", 'Clicking "Save" — no element [9]', "Typing"])
-    html = o.steps_box.text()
-    assert "Opening Notepad" in html and "✕" in html and "•" in html
-    assert not o.steps_box.isHidden()
+    assert o.kbd.isHidden() and o.mic.isHidden()
+    o.enterEvent(None)
+    assert not o.kbd.isHidden() and not o.mic.isHidden()
 
 
 def test_approval_flow(app):
@@ -50,25 +61,22 @@ def test_approval_flow(app):
     o.set_decision_handler(decisions.append)
     o.approval_requested.emit('click "Send"')
     assert not o.allow.isHidden() and o.orb.state == "approval"
-    assert o.title.full_text() == 'Allow: click "Send"?'
+    assert o.text.full_text() == 'Allow: click "Send"?'
     o.allow.click()
-    assert decisions == [True] and o.allow.isHidden()
+    assert decisions == [True] and o.allow.isHidden() and o.text.isHidden()
 
 
-def test_typed_command_and_long_text(app):
+def test_typed_command(app):
     o, calls = _overlay()
     o._toggle_input()
     o.input.setText("open chrome as Work")
     o.input.returnPressed.emit()
-    assert calls["text"] == ["open chrome as Work"]
-    assert o.input.isHidden()
-    long = "x" * 500
-    o.status_changed.emit(long)
-    assert o.title.full_text() == long and len(o.title.text()) < 500, "long text is shortened with …"
+    assert calls["text"] == ["open chrome as Work"] and o.input.isHidden()
 
 
-def test_mute_button(app):
+def test_mute_stays_visible_when_muted(app):
     o, calls = _overlay()
     o.mic.click()
+    assert calls["mute"] == [True] and not o.mic.isHidden(), "you can always see that the mic is off"
     o.mic.click()
     assert calls["mute"] == [True, False]

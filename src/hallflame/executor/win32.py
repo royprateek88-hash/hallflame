@@ -276,6 +276,35 @@ def target_window() -> int | None:
     return wins[0][0] if wins else None
 
 
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+kernel32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                ctypes.POINTER(wintypes.DWORD))
+kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def process_name(hwnd: int) -> str:
+    """Executable name of the window's process, e.g. 'notepad.exe' ('' if unknown)."""
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, _pid(hwnd))
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(520)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return os.path.basename(buf.value).lower()
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def class_name(hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
 def find_window(query: str) -> tuple[int, str] | None:
     q = query.lower().strip()
     wins = list_windows()
@@ -342,9 +371,39 @@ def move_to(x: int, y: int) -> None:
     user32.SetCursorPos(int(x), int(y))
 
 
-def click_at(x: int, y: int, button: str = "left", double: bool = False) -> None:
-    move_to(x, y)
-    time.sleep(0.03)
+def cursor_pos() -> tuple[int, int]:
+    pt = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    return pt.x, pt.y
+
+
+GLIDE_SECONDS = 0.16  # visible but quick: you can follow where hallflame is going
+on_cursor_move = None  # optional callback(x, y) — the overlay draws a halo that follows the cursor
+
+
+def glide_to(x: int, y: int, seconds: float = GLIDE_SECONDS, on_move=None) -> None:
+    """Move the real cursor smoothly (ease-out) so you can see where hallflame is going."""
+    sx, sy = cursor_pos()
+    dist = abs(x - sx) + abs(y - sy)
+    steps = max(1, min(24, int(dist / 40)))
+    for i in range(1, steps + 1):
+        t = i / steps
+        e = 1 - (1 - t) ** 3
+        px, py = round(sx + (x - sx) * e), round(sy + (y - sy) * e)
+        move_to(px, py)
+        for cb in (on_move, on_cursor_move):
+            if cb:
+                cb(px, py)
+        if i < steps:
+            time.sleep(seconds / steps)
+
+
+def click_at(x: int, y: int, button: str = "left", double: bool = False, glide: bool = True) -> None:
+    if glide:
+        glide_to(x, y)
+    else:
+        move_to(x, y)
+    time.sleep(0.02)
     down, up = ((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) if button == "right"
                 else (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP))
     events = [_mouse(down), _mouse(up)]

@@ -47,8 +47,16 @@ def main() -> None:
 
     status = lambda text: overlay.status_changed.emit(text)  # noqa: E731
     drawings = DrawLayer()
+    from hallflame.executor import win32
+
+    win32.on_cursor_move = lambda x, y: drawings.cursor_moved.emit(float(x), float(y))
+
+    def on_agent_state(s: str) -> None:
+        overlay.state_changed.emit(s)
+        drawings.glow_changed.emit(s == "working")  # edge glow while hallflame is in control
+
     agent = Agent(ask_approval, status, speed=settings.speed, draw=drawings.shapes_changed.emit,
-                  on_state=lambda s: overlay.state_changed.emit(s),
+                  on_state=on_agent_state,
                   on_steps=lambda steps: overlay.steps_changed.emit(steps))
     planner = Planner(agent, make_backend(settings))
     planner.recorder = Recorder(agent)
@@ -58,7 +66,8 @@ def main() -> None:
         on_caption=lambda t: overlay.caption_changed.emit(t),
         on_level=lambda lvl: overlay.level_changed.emit(min(1.0, lvl)),
         # the flame shows "working" while a task runs; otherwise listening / speaking
-        on_voice_state=lambda s: None if agent.task_running else overlay.state_changed.emit(s))
+        on_voice_state=lambda s: None if agent.task_running else overlay.state_changed.emit(s),
+        on_status=lambda t: overlay.status_changed.emit(t))
 
     def takeover(why: str) -> None:
         if agent.task_running and not agent.cancel.is_set():
@@ -83,12 +92,14 @@ def main() -> None:
         decide(False)
         status("Stopped")
 
-    overlay = Overlay(on_text=voice.send_text, on_stop=stop_task, on_mute=set_muted, on_quit=stop)
+    overlay = Overlay(on_text=voice.send_text, on_stop=stop_task, on_mute=set_muted, on_quit=stop,
+                      on_hush=voice.hush)
     overlay.set_decision_handler(decide)
     overlay.show()
 
     watcher = TakeoverWatcher(on_takeover=takeover, is_task_running=lambda: agent.task_running,
-                              is_agent_busy=agent.agent_busy)
+                              is_agent_busy=agent.agent_busy,
+                              on_esc=lambda: voice.player.playing and voice.hush())
     watcher.start()
 
     def run_loop() -> None:

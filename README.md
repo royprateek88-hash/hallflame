@@ -9,9 +9,11 @@ Two brains:
 - **Voice — Gemini Live.** Listens and talks (brief by default). Simple one-step commands — *open Notepad, close Chrome, switch to Excel, type …, press Enter, open youtube.com, open Chrome as Work* — run **instantly** from the voice model. Anything that needs to look at the screen goes to the task brain, which can start before you finish talking; add details mid-task and they're passed along.
 - **Task brain — the planner.** A vision model that works like a careful person: *look → act (batching steps when sure) → check it worked → repeat*. It sees the app's accessibility tree (buttons, fields, values, which field has focus) plus a screenshot, keeps a progress log, notices when it's stuck, and asks you when unsure. Default `gemini-3.5-flash-lite` (best speed + accuracy in `scripts/bench_planner.py`), with automatic fallback; Claude, OpenAI or a local Ollama model also work.
 
-## The bar
+## On screen
 
-A floating bar at the top of the screen (drag it anywhere; right-click → Quit). The flame shows what's happening — dim when idle, pulsing with your voice, bright while speaking, a spinning ring while working, amber when it needs your OK. Below the status you see a live caption of what you said / what it said, and during tasks a step list with ✓ / ✕. Buttons: mute, type a command, stop the current task.
+A small flame at the bottom-center of the screen — that's all, no running commentary. It shows state at a glance: dim when idle, pulsing with your voice, bright while speaking, a spinning ring while working, amber when it needs your OK. While hallflame is in control, the screen edges glow, its cursor glides visibly to each target, and a ripple shows where it clicked. Text only appears for an approval, a question or an error. Hover the flame for mute / type; drag it anywhere; right-click to quit.
+
+**Interrupting:** just talk over it (it hears you once you're clearly louder than its own voice), press **Esc** once, or click the flame. **Esc twice** (or moving the mouse) cancels a running task.
 
 ## Features
 
@@ -48,7 +50,7 @@ Then talk, or type in the bar at the top of the screen. Try: *"open Notepad and 
 | Setting | Default | |
 |---|---|---|
 | `HALLFLAME_VOICE` | `Puck` | Gemini Live voices: Puck, Aoede, Kore, Charon, Fenrir… |
-| `HALLFLAME_TALK` | `brief` | `brief`, `chatty`, `silent` |
+| `HALLFLAME_TALK` | `silent` | `silent` (only questions + failures), `brief`, `chatty` |
 | `HALLFLAME_ECHO_GUARD` | `on` | turn off with headphones if you want to interrupt by voice |
 | `HALLFLAME_PLANNER` | `gemini` | `gemini`, `claude`, `openai`, `ollama` |
 | `HALLFLAME_PLANNER_MODEL` | `gemini-3.5-flash-lite` | fallbacks in `HALLFLAME_PLANNER_FALLBACKS` |
