@@ -34,7 +34,8 @@ class LiveVoice:
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
-        client = genai.Client(api_key=self.settings.api_key)
+        # Live sessions are only served on v1alpha for this key; v1beta/v1 return HTTP 404.
+        client = genai.Client(api_key=self.settings.api_key, http_options={"api_version": "v1alpha"})
         config = types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             system_instruction=SYSTEM_PROMPT,
