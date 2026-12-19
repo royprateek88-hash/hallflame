@@ -10,7 +10,7 @@ pytestmark = pytest.mark.desktop
 
 CASES = [
     "Hello {world} (a+b)^2 = 50% ~ ok!",
-    "नमस्ते दुनिया — मेरा नाम प्रतीक है।",
+    "नमस्ते दुनिया — आज मौसम अच्छा है।",
     "Line one\nLine two 🔥",
     "tabs\tand \"quotes\" 'single' `back` <angle> [square] | pipe \\ slash",
 ]
