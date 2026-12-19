@@ -11,7 +11,7 @@
 
 **hallflame** is an open-source voice agent for Windows. Say what you want — *"open Notepad and type hello world"*, *"minimize Chrome"*, *"click Save"*, *"show me how to change my wallpaper"* — and it sees your screen, moves the real cursor, clicks, types and switches apps while you watch. Move the mouse and it pauses; press Esc twice and it stops.
 
-It's inspired by OpenAI's Skydive (a voice agent that drives your Mac) and built for Windows, free to run, and model-agnostic. *Not affiliated with OpenAI or Google.*
+Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI's Skydive (a voice agent that drives your Mac) and built for Windows, free to run, and model-agnostic. *Not affiliated with OpenAI or Google.*
 
 ---
 
@@ -63,7 +63,7 @@ Then just talk. You can also hover the flame and click ⌨ to type a command. So
 | **Move the mouse** | Pause; it resumes about 1.5 s after you stop |
 | **Esc twice** within 1 s, or the ■ button | Cancel the current task |
 | **Ctrl + Alt + Space** | Mute or unmute the microphone from anywhere |
-| Drag the flame / right-click it | Move it / quit |
+| Drag the flame / right-click it | Move it / menu: change API key, quit |
 
 ## How it works
 
@@ -143,6 +143,10 @@ hallflame is young and moving fast; expect rough edges. Next up:
 
 Issues and PRs are welcome.
 
+## Author
+
+Created by **Roy** — [@royprateek88-hash](https://github.com/royprateek88-hash).
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © 2026 Roy (@royprateek88-hash)

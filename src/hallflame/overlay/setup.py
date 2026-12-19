@@ -25,7 +25,7 @@ def app_icon() -> QIcon:
 
 
 class KeyDialog(QDialog):
-    def __init__(self):
+    def __init__(self, problem: str = ""):
         super().__init__(None, Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
         self.setWindowTitle("hallflame — setup")
         self.setWindowIcon(app_icon())
@@ -42,6 +42,9 @@ class KeyDialog(QDialog):
         info = QLabel("hallflame needs a free Google Gemini API key to listen and act.<br>"
                       "It's stored only on this PC, in %APPDATA%\\hallflame.")
         info.setWordWrap(True)
+        if problem:
+            title.setText(f"<b style='font-size:16px'>{problem}</b>")
+            info.setText("Paste a working Gemini API key. It replaces the old one, then hallflame restarts.")
         self.key = QLineEdit(placeholderText="Paste your Gemini API key (AIza…)")
         self.key.setEchoMode(QLineEdit.Password)
         get = QPushButton("Get a free key")
@@ -67,6 +70,6 @@ class KeyDialog(QDialog):
         return self.key.text().strip()
 
 
-def ask_for_key() -> str | None:
-    dlg = KeyDialog()
+def ask_for_key(problem: str = "") -> str | None:
+    dlg = KeyDialog(problem)
     return dlg.value() if dlg.exec() == QDialog.Accepted else None

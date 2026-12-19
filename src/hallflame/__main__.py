@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 import threading
 
@@ -95,7 +96,8 @@ def main() -> None:
         on_level=lambda lvl: overlay.level_changed.emit(min(1.0, lvl)),
         # the flame shows "working" while a task runs; otherwise listening / speaking
         on_voice_state=lambda s: None if agent.task_running else overlay.state_changed.emit(s),
-        on_status=lambda t: overlay.status_changed.emit(t))
+        on_status=lambda t: overlay.status_changed.emit(t),
+        on_bad_key=lambda: overlay.change_key_requested.emit(True))
 
     def takeover(why: str) -> None:
         if agent.task_running and not agent.cancel.is_set():
@@ -120,8 +122,25 @@ def main() -> None:
         decide(False)
         status("Stopped")
 
+    def change_key(rejected: bool) -> None:
+        """Right-click → Change Gemini API key… (or Gemini rejected the key): ask, save, restart."""
+        problem = "That Gemini API key didn't work" if rejected else "Change your Gemini API key"
+        key = ask_for_key(problem)
+        if not key:
+            return
+        logging.info("saved new Gemini key to %s", save_user_setting("GEMINI_API_KEY", key))
+        restart()
+
+    def restart() -> None:
+        import subprocess
+
+        args = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "hallflame"]
+        subprocess.Popen(args, cwd=os.getcwd(), close_fds=True,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+        stop()
+
     overlay = Overlay(on_text=voice.send_text, on_stop=stop_task, on_mute=set_muted, on_quit=stop,
-                      on_hush=voice.hush)
+                      on_hush=voice.hush, on_change_key=change_key)
     overlay.set_decision_handler(decide)
     overlay.show()
     if settings.start_muted:

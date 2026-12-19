@@ -792,3 +792,19 @@ def test_dictated_text_stays_exact():
     assert exact_text("hello wrld", "type hello world in the search box") == "hello world"
     assert exact_in_task('type "Hello {world} (H+b)^2 नमस्ते" in Name', said) == \
         'type "Hello {world} (a+b)^2 नमस्ते" in Name'
+
+
+def test_new_key_is_saved_where_it_is_read(tmp_path, monkeypatch):
+    from hallflame import config
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    (tmp_path / ".env").write_text("HALLFLAME_TALK=silent\nGEMINI_API_KEY=old\n", encoding="utf-8")
+    path = config.save_user_setting("GEMINI_API_KEY", "new-key")
+    assert path == tmp_path / ".env", "the dev .env provides the key, so it's updated there"
+    assert "GEMINI_API_KEY=new-key" in path.read_text(encoding="utf-8")
+    assert "HALLFLAME_TALK=silent" in path.read_text(encoding="utf-8"), "other settings kept"
+    (tmp_path / ".env").unlink()
+    path = config.save_user_setting("GEMINI_API_KEY", "k2")
+    assert path == tmp_path / "appdata" / "hallflame" / ".env", "no dev .env: the app's own settings file"

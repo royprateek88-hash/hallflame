@@ -80,3 +80,19 @@ def test_mute_stays_visible_when_muted(app):
     assert calls["mute"] == [True] and not o.mic.isHidden(), "you can always see that the mic is off"
     o.mic.click()
     assert calls["mute"] == [True, False]
+
+
+def test_change_key_menu_and_rejected_key_signal(app):
+    from hallflame.overlay.window import Overlay
+
+    asked = []
+    o = Overlay(on_text=print, on_stop=print, on_mute=print, on_change_key=asked.append)
+    o.change_key_requested.emit(True)
+    assert asked == [True]
+
+
+def test_bad_key_detection():
+    from hallflame.voice.live import is_bad_key
+
+    assert is_bad_key(Exception("1007 None. API key not valid. Please pass a valid API key."))
+    assert not is_bad_key(Exception("1008 policy violation"))

@@ -30,6 +30,12 @@ IN_RATE, OUT_RATE, CHUNK = 16_000, 24_000, 1_600  # 100 ms mic chunks
 RECONNECT_DELAYS = (0.5, 1, 2, 5, 10)
 
 
+def is_bad_key(exc: Exception) -> bool:
+    """Gemini rejected the API key (Live closes with 1007 "API key not valid")."""
+    text = str(exc).lower()
+    return "api key not valid" in text or "api_key_invalid" in text or "permission_denied" in text and "key" in text
+
+
 def voice_tools(non_blocking: bool = True) -> list[dict]:
     decls = []
     for d in VOICE_DECLARATIONS:
@@ -42,7 +48,8 @@ def voice_tools(non_blocking: bool = True) -> list[dict]:
 
 class LiveVoice:
     def __init__(self, settings: Settings, assistant: Assistant, on_caption=lambda _t: None,
-                 on_level=lambda _l: None, on_voice_state=lambda _s: None, on_status=lambda _s: None):
+                 on_level=lambda _l: None, on_voice_state=lambda _s: None, on_status=lambda _s: None,
+                 on_bad_key=lambda: None):
         self.settings = settings
         self.assistant = assistant
         self.player = Player(OUT_RATE)
@@ -58,6 +65,7 @@ class LiveVoice:
         self._on_level = on_level              # mic loudness 0..1 (animates the flame)
         self._on_voice_state = on_voice_state  # "listening" | "speaking"
         self._on_status = on_status
+        self._on_bad_key = on_bad_key      # Gemini rejected the API key: ask for a new one
         self._voice_state = ""
         self._caption = ""
         self._heard = ""
@@ -132,6 +140,10 @@ class LiveVoice:
                         self.non_blocking = False
                     code = getattr(exc, "code", None) or getattr(getattr(exc, "rcvd", None), "code", None)
                     log.warning("Live connection closed (%s): %s", code, str(exc)[:200])
+                    if is_bad_key(exc):
+                        self._on_status("Error: Gemini says the API key isn't valid")
+                        self._on_bad_key()
+                        return  # don't hammer the server with a key that will never work
                 finally:
                     self._session = None
                 delay = RECONNECT_DELAYS[min(attempt, len(RECONNECT_DELAYS) - 1)]

@@ -166,6 +166,7 @@ class Overlay(QWidget):
     steps_changed = Signal(list)      # kept for compatibility; not displayed (no step-by-step commentary)
     approval_requested = Signal(str)
     notice = Signal(str)              # something the user should read (error / question): shown briefly
+    change_key_requested = Signal(bool)  # True = the current key was rejected (thread-safe)
 
     NOTICE_SECONDS = 6
     # status texts worth showing; everything else (e.g. "Clicking Save") stays hidden
@@ -173,13 +174,17 @@ class Overlay(QWidget):
 
     def __init__(self, on_text: Callable[[str], None], on_stop: Callable[[], None],
                  on_mute: Callable[[bool], None], on_quit: Callable[[], None] | None = None,
-                 on_resume: Callable[[], None] | None = None, on_hush: Callable[[], None] | None = None):
+                 on_resume: Callable[[], None] | None = None, on_hush: Callable[[], None] | None = None,
+                 on_change_key: Callable[[], None] | None = None):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setMouseTracking(True)
         self._on_decision: Callable[[bool], None] | None = None
         self._on_quit = on_quit or QApplication.quit
         self._on_hush = on_hush or (lambda: None)
+        self._on_change_key = on_change_key
+        if on_change_key is not None:
+            self.change_key_requested.connect(lambda bad: on_change_key(bad))
         self._drag: QPointF | None = None
         self._drag_moved = False
         self._approval = False
@@ -431,6 +436,8 @@ class Overlay(QWidget):
                            " QMenu::item { padding: 6px 18px; border-radius: 6px; }"
                            " QMenu::item:selected { background: #f4f4f5; }")
         menu.addAction("Type a command", self._toggle_input)
+        if self._on_change_key is not None:
+            menu.addAction("Change Gemini API key…", lambda: self._on_change_key(False))
         menu.addAction("Move back to the top", lambda: (setattr(self, "_anchored", True), self._reanchor()))
         menu.addSeparator()
         menu.addAction("Quit hallflame", self._on_quit)

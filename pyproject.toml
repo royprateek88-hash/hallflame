@@ -5,6 +5,7 @@ description = "Open-source, Windows-first voice agent that controls your PC in r
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
+authors = [{ name = "Roy (@royprateek88-hash)" }]
 dependencies = [
   "google-genai>=1.0",
   "python-dotenv>=1.0",

@@ -36,22 +36,40 @@ def user_env_file() -> Path:
 def load_env_files() -> None:
     """Settings come from (first wins): real environment variables, a .env in the current folder
     (development), a .env next to hallflame.exe, then %APPDATA%\\hallflame\\.env (written on first run)."""
+    for path in env_candidates():
+        if path.is_file():
+            load_dotenv(path, override=False)
+
+
+def env_candidates() -> list[Path]:
     import sys
 
     candidates = [Path.cwd() / ".env"]
     if getattr(sys, "frozen", False):
         candidates.append(Path(sys.executable).resolve().parent / ".env")
     candidates.append(user_env_file())
-    for path in candidates:
-        if path.is_file():
-            load_dotenv(path, override=False)
+    return candidates
+
+
+def setting_file(name: str) -> Path:
+    """The .env file that currently provides `name` (so a change lands where it's actually read)."""
+    import re
+
+    for path in env_candidates():
+        try:
+            if path.is_file() and re.search(rf"^{re.escape(name)}=", path.read_text(encoding="utf-8"), re.M):
+                return path
+        except OSError:
+            continue
+    return user_env_file()
 
 
 def save_user_setting(name: str, value: str) -> Path:
-    """Write NAME=value into %APPDATA%\\hallflame\\.env (creating it), and apply it to this process."""
+    """Write NAME=value into the .env that provides it (default %APPDATA%\\hallflame\\.env), and apply it
+    to this process."""
     import re
 
-    path = user_env_file()
+    path = setting_file(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     line = f"{name}={value}"
