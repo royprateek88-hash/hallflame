@@ -32,7 +32,8 @@ def test_tool_names_unique_and_dispatchable():
     names = [d["name"] for d in PLANNER_DECLARATIONS]
     assert len(names) == len(set(names))
     assert {d["name"] for d in VOICE_DECLARATIONS} == {
-        "do_task", "add_to_task", "stop_task", "save_workflow", "run_workflow", "list_workflows"}
+        "do_task", "add_to_task", "stop_task", "save_workflow", "run_workflow", "list_workflows",
+        "open_app", "close_window", "switch_to", "type_here", "press_keys", "open_chrome", "open_url"}
     src = inspect.getsource(core._dispatch)
     for n in names:
         if n not in ("done", "ask_user") and n not in core.GUIDE_TOOLS:

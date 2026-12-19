@@ -70,8 +70,15 @@ def test_voice_model_hands_off_exact_text(settings):
         return calls
 
     calls = asyncio.run(asyncio.wait_for(ask(f'Type "{EXACT}" into the Name box of the test form.'), 60))
-    assert calls and calls[0][0] == "do_task", calls
-    assert EXACT in calls[0][1]["task"], calls
+    assert calls and calls[0][0] in ("do_task", "type_here"), calls
+    assert EXACT in (calls[0][1].get("task") or calls[0][1].get("text") or ""), calls
+
+    calls = asyncio.run(asyncio.wait_for(ask("Open Notepad."), 60))
+    assert calls and calls[0][0] == "open_app" and "notepad" in calls[0][1]["name"].lower(), \
+        f"simple commands should take the instant path: {calls}"
+
+    calls = asyncio.run(asyncio.wait_for(ask(f'type {EXACT}'), 60))
+    assert calls and calls[0][0] == "type_here" and calls[0][1]["text"] == EXACT, calls
 
     calls = asyncio.run(asyncio.wait_for(ask("Show me how to save the test form, I want to learn."), 60))
     assert calls and calls[0][0] == "do_task" and calls[0][1].get("mode") == "guide", calls

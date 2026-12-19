@@ -21,8 +21,9 @@ from hallflame.agent.tools import PLANNER_DECLARATIONS, PLANNER_PROMPT
 
 log = logging.getLogger(__name__)
 
-REQUEST_TIMEOUT = 25  # seconds per model call; then fall back
+REQUEST_TIMEOUT = 15  # seconds per model call; then fall back
 COOLDOWN = 120        # skip a busy/slow model for this long
+QUOTA_COOLDOWN = 900  # ...and a model whose quota is used up (429) for this long
 
 
 @dataclass
@@ -129,10 +130,9 @@ class GeminiBackend:
                         break
                     if exc.code not in (429, 500, 503, 504):
                         raise
-                    self._cooldown[model] = time.monotonic() + COOLDOWN
+                    # 429 = quota used up: that won't fix itself in seconds, so skip the model for longer
+                    self._cooldown[model] = time.monotonic() + (QUOTA_COOLDOWN if exc.code == 429 else COOLDOWN)
                     log.warning("planner %s busy (%s)", model, exc.code)
-                    if exc.code == 429:
-                        await asyncio.sleep(2)
                     continue
                 if model != self.models[0]:
                     log.info("planner used fallback model %s", model)

@@ -27,15 +27,15 @@ def _default_workflows() -> Path:
 class Settings:
     api_key: str
     live_model: str = "gemini-3.1-flash-live-preview"
-    voice: str = "Aoede"  # female; others: Kore, Leda, Zephyr
+    voice: str = "Puck"  # Gemini Live default; others: Aoede, Kore, Charon, Fenrir…
     speed: str = "fast"   # "fast" | "careful"
     talk: str = "brief"   # "brief" | "chatty" | "silent"
     echo_guard: bool = True  # mute the mic while hallflame is speaking
 
     # Task brain
     planner_provider: str = "gemini"  # gemini | claude | openai | ollama
-    planner_model: str = "gemini-3.5-flash"
-    planner_fallbacks: tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+    planner_model: str = "gemini-3.5-flash-lite"  # fastest accurate model in benchmarks (scripts/bench_planner.py)
+    planner_fallbacks: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-3.5-flash")
     claude_model: str = "claude-opus-5-5"
     anthropic_api_key: str = ""
     openai_model: str = "gpt-5.5"

@@ -98,11 +98,136 @@ def parse_combo(combo: str) -> list[int]:
 
 
 def press_combo(combo: str) -> None:
+    """Press a key combo with small pauses, so slow apps (e.g. Windows 11 Notepad) that read the
+    modifier state late still see Ctrl/Shift/Alt held down."""
     vks = parse_combo(combo)
     ext = lambda vk: KEYEVENTF_EXTENDEDKEY if vk in EXTENDED else 0  # noqa: E731
-    down = [_key(vk, flags=ext(vk)) for vk in vks]
-    up = [_key(vk, flags=ext(vk) | KEYEVENTF_KEYUP) for vk in reversed(vks)]
-    _send(down + up)
+    mods = [vk for vk in vks if vk in MODIFIER_VKS]
+    keys = [vk for vk in vks if vk not in MODIFIER_VKS] or mods[-1:]
+    mods = [m for m in mods if m not in keys]
+    for vk in mods:
+        _send([_key(vk, flags=ext(vk))])
+    if mods:
+        time.sleep(0.03)
+    for vk in keys:
+        _send([_key(vk, flags=ext(vk))])
+        time.sleep(0.02)
+        _send([_key(vk, flags=ext(vk) | KEYEVENTF_KEYUP)])
+    if mods:
+        time.sleep(0.05)
+    for vk in reversed(mods):
+        _send([_key(vk, flags=ext(vk) | KEYEVENTF_KEYUP)])
+
+
+MODIFIER_VKS = {0x11, 0x10, 0x12, 0x5B}
+
+
+# ---------- clipboard ----------
+
+CF_UNICODETEXT = 13
+
+
+def clipboard_has_only_text() -> bool:
+    """True if the clipboard is empty or holds text — safe to borrow and restore."""
+    fmt, count = 0, 0
+    if not user32.OpenClipboard(None):
+        return False
+    try:
+        while True:
+            fmt = user32.EnumClipboardFormats(fmt)
+            if not fmt:
+                break
+            count += 1
+            # text formats Windows synthesises: CF_TEXT 1, CF_OEMTEXT 7, CF_UNICODETEXT 13, CF_LOCALE 16
+            if fmt not in (1, 7, 13, 16) and fmt < 0xC000:
+                return False
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
+kernel32.GlobalLock.restype = wintypes.LPVOID
+kernel32.GlobalLock.argtypes = (wintypes.HGLOBAL,)
+kernel32.GlobalUnlock.argtypes = (wintypes.HGLOBAL,)
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.argtypes = (wintypes.UINT, wintypes.HANDLE)
+GMEM_MOVEABLE = 0x0002
+
+
+def _open_clipboard() -> bool:
+    for _ in range(20):  # another app may hold it for a moment
+        if user32.OpenClipboard(None):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def get_clipboard_text() -> str | None:
+    if not _open_clipboard():
+        return None
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard_text(text: str) -> bool:
+    """Exact UTF-16 copy (emoji and other non-BMP characters included)."""
+    data = text.encode("utf-16-le", "surrogatepass") + b"\x00\x00"
+    if not _open_clipboard():
+        return False
+    try:
+        user32.EmptyClipboard()
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not handle:
+            return False
+        ptr = kernel32.GlobalLock(handle)
+        ctypes.memmove(ptr, data, len(data))
+        kernel32.GlobalUnlock(handle)
+        return bool(user32.SetClipboardData(CF_UNICODETEXT, handle))
+    finally:
+        user32.CloseClipboard()
+
+
+def paste_text(text: str) -> bool:
+    """Paste `text` via the clipboard, then put the user's clipboard text back.
+    Returns False (doing nothing) if the clipboard holds non-text data we could lose."""
+    if not clipboard_has_only_text():
+        return False
+    previous = get_clipboard_text()
+    if previous is None or not set_clipboard_text(text.replace("\r\n", "\n").replace("\n", "\r\n")):
+        return False
+    press_combo("ctrl+v")
+    time.sleep(0.25)  # let the app read the clipboard before restoring it
+    set_clipboard_text(previous)
+    return True
+
+
+def type_slow(text: str, delay: float = 0.03) -> None:
+    """Fallback: one character at a time, slow enough for apps that read input late."""
+    for ch in text.replace("\r\n", "\n"):
+        if ch == "\n":
+            _send([_key(0x0D)])
+            time.sleep(0.01)
+            _send([_key(0x0D, flags=KEYEVENTF_KEYUP)])
+        else:
+            units = ch.encode("utf-16-le")
+            for i in range(0, len(units), 2):
+                code = int.from_bytes(units[i:i + 2], "little")
+                _send([_key(scan=code, flags=KEYEVENTF_UNICODE)])
+                _send([_key(scan=code, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+        time.sleep(delay)
 
 
 # ---------- windows ----------

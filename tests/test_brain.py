@@ -149,7 +149,7 @@ def test_planner_nudges_when_model_returns_no_tool_call():
     backend = ScriptedBackend([(None, {}), ("done", {"summary": "ok", "success": True})])
     assert run(Planner(agent, backend).run("x")) == "done: ok"
     last_user = [t for t in backend.seen[-1] if t.role == "user"][-1]
-    assert "Respond with exactly one tool call." in last_user.text
+    assert "Respond with a tool call." in last_user.text
 
 
 def test_planner_passes_user_followups_and_guide_mode():
@@ -444,3 +444,49 @@ def test_settings_from_env(monkeypatch):
     s = Settings.load()
     assert s.planner_provider == "claude" and s.echo_guard is False and s.speed == "fast"
     assert s.voice  # female default unless overridden
+
+
+def test_planner_batches_actions_and_stops_at_first_failure():
+    from hallflame.agent.planner import Planner
+
+    class BatchBackend(ScriptedBackend):
+        async def next_actions(self, history):
+            self.seen.append(list(history))
+            batch = self.script.pop(0)
+            return Turn(role="model", tool_calls=[ToolCall(f"c{i}", n, a) for i, (n, a) in enumerate(batch)])
+
+    agent = FakeAgent(results={"click": "error: no element [9]"})
+    backend = BatchBackend([
+        [("type_text", {"text": "a"}), ("hotkey", {"keys": "enter"})],   # both run
+        [("click", {"element_id": 9}), ("hotkey", {"keys": "enter"})],   # click fails → enter skipped
+        [("done", {"summary": "ok", "success": True})],
+    ])
+    assert run(Planner(agent, backend).run("x")) == "done: ok"
+    assert [c[0] for c in agent.calls] == ["type_text", "hotkey", "click"]
+    results = [r for t in backend.seen[-1] if t.role == "user" for _c, r in t.tool_results]
+    assert results[-1].startswith("skipped")
+
+
+def test_instant_commands_skip_the_planner(tmp_path):
+    from hallflame.agent.assistant import Assistant
+    from hallflame.agent.planner import Planner
+
+    async def go():
+        agent = FakeAgent(results={"type_text": "typed 5 characters — verified"})
+        backend = ScriptedBackend([])  # the planner must not be called at all
+        assistant = Assistant(agent, Planner(agent, backend), Store(tmp_path))
+        out: list[str] = []
+
+        async def rep(t):
+            out.append(t)
+        await assistant.handle("open_app", {"name": "notepad"}, rep)
+        await assistant.handle("type_here", {"text": "hello"}, rep)
+        await assistant.handle("open_url", {"url": "youtube.com"}, rep)
+        await assistant.handle("press_keys", {"keys": "ctrl+s"}, rep)
+        await assistant.handle("switch_to", {"title": "Excel"}, rep)
+        assert agent.calls == [("open_app", {"name": "notepad"}), ("type_text", {"text": "hello"}),
+                               ("open_app", {"name": "https://youtube.com"}), ("hotkey", {"keys": "ctrl+s"}),
+                               ("focus_window", {"title": "Excel"})]
+        assert out[1] == "typed 5 characters — verified"
+        assert backend.seen == []
+    run(go())

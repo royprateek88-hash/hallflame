@@ -39,9 +39,14 @@ class Observation:
 
 class Agent:
     def __init__(self, ask_approval: AskApproval, on_status: Callable[[str], None], speed: str = "fast",
-                 draw: Draw | None = None):
+                 draw: Draw | None = None, on_state: Callable[[str], None] | None = None,
+                 on_steps: Callable[[list], None] | None = None):
         self._ask = ask_approval
         self._status = on_status
+        self._on_state = on_state or (lambda _s: None)
+        self._on_steps = on_steps or (lambda _s: None)
+        self._task_running = False
+        self.steps: list[str] = []  # human-readable log of this task's actions (shown in the bar)
         self._draw = draw or (lambda _shapes: None)
         self.speed = speed
         self.mode = "do"  # "do" = act; "guide" = show the user where to click, they act
@@ -54,10 +59,28 @@ class Agent:
         self.cancel = threading.Event()    # current task cancelled
         self.acting = threading.Event()    # set while hallflame moves the mouse
         self.last_action_end = 0.0
-        self.task_running = False
         self.extra_instructions: list[str] = []  # follow-ups the user adds while a task runs
 
     # ------------------------------------------------------------------ helpers
+
+    @property
+    def task_running(self) -> bool:
+        return self._task_running
+
+    @task_running.setter
+    def task_running(self, running: bool) -> None:
+        if running and not self._task_running:
+            self.steps = []
+            self._on_steps([])
+        self._task_running = running
+        self._on_state("working" if running else "idle")
+
+    def _log_step(self, name: str, args: dict, target: str, result: str) -> None:
+        text = _describe(name, args, target)
+        if result.startswith(("error", "warning", "denied")):
+            text += f" — {result.split(':', 1)[-1].strip()[:60]}"
+        self.steps.append(text)
+        self._on_steps(list(self.steps))
 
     @property
     def last_snapshot(self) -> uia.Snapshot | None:
@@ -175,6 +198,7 @@ class Agent:
             self.acting.clear()
             self.last_action_end = time.monotonic()
         log.info("%s %s -> %s", name, args, result)
+        self._log_step(name, args, target_name, result)
         return result
 
     def _flash(self, rect, text: str, ttl: float = HIGHLIGHT_SECONDS) -> None:

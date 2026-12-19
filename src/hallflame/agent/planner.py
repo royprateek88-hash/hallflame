@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 
 from hallflame.agent.backends import Backend, ToolCall, Turn
 from hallflame.agent.core import Agent
@@ -25,6 +26,7 @@ class Planner:
         self.agent = agent
         self.backend = backend
         self.recorder = recorder  # optional workflows.Recorder (teach-once / replay)
+        self.timings: list[tuple[float, float, float]] = []  # (look, think, act) seconds per step
 
     async def run(self, task: str, mode: str = "do") -> str:
         self.agent.cancel.clear()
@@ -57,7 +59,9 @@ class Planner:
 
             agent.status("Looking" if step == 1 else f"Checking (step {step})")
             want_shot = True if last_result.startswith("waited 0") else None
+            t0 = time.perf_counter()
             obs = await agent.observe(with_screenshot=want_shot, step=step, hint=last_result)
+            t_obs = time.perf_counter() - t0
             for extra in agent.take_instructions():
                 progress.append(f"User added: {extra}")
 
@@ -72,14 +76,21 @@ class Planner:
             history.append(Turn(role="user", text=text, image=obs.jpeg, tool_results=pending))
             _shrink(history)
 
+            t0 = time.perf_counter()
             reply = await self.backend.next_actions(history)
+            t_model = time.perf_counter() - t0
             history.append(reply)
             pending = []
             if not reply.tool_calls:
-                nudge = "\n\nRespond with exactly one tool call."
+                nudge = "\n\nRespond with a tool call."
                 continue
 
-            for call in reply.tool_calls:
+            t0 = time.perf_counter()
+            for n, call in enumerate(reply.tool_calls):
+                if n and pending and _failed(pending[-1][1]):
+                    # an earlier action in this batch failed: don't run the rest blind
+                    pending.append((call, "skipped: an earlier action in this batch failed"))
+                    continue
                 args = dict(call.args)
                 if call.name == "done":
                     ok = bool(args.get("success", True))
@@ -100,12 +111,20 @@ class Planner:
                 last_result = result
                 if agent.blocked():
                     break
+            t_act = time.perf_counter() - t0
+            self.timings.append((t_obs, t_model, t_act))
+            log.info("step %d: look %.1fs, think %.1fs, act %.1fs (%s) [%s]", step, t_obs, t_model, t_act,
+                     ", ".join(c.name for c in reply.tool_calls), self.backend.name)
         return self._finish(f"failed: gave up after {MAX_STEPS} steps without finishing", False)
 
     def _finish(self, result: str, success: bool) -> str:
         if self.recorder:
             self.recorder.finish(success)
         return result
+
+
+def _failed(result: str) -> bool:
+    return result.startswith(("error", "warning", "denied", "cancelled", "stopped", "paused", "skipped"))
 
 
 def _short(args: dict) -> str:

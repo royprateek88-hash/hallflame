@@ -47,11 +47,18 @@ def main() -> None:
 
     status = lambda text: overlay.status_changed.emit(text)  # noqa: E731
     drawings = DrawLayer()
-    agent = Agent(ask_approval, status, speed=settings.speed, draw=drawings.shapes_changed.emit)
+    agent = Agent(ask_approval, status, speed=settings.speed, draw=drawings.shapes_changed.emit,
+                  on_state=lambda s: overlay.state_changed.emit(s),
+                  on_steps=lambda steps: overlay.steps_changed.emit(steps))
     planner = Planner(agent, make_backend(settings))
     planner.recorder = Recorder(agent)
     assistant = Assistant(agent, planner, Store(settings.workflows_dir))
-    voice = LiveVoice(settings, assistant, on_caption=lambda t: status(f'"{t[-80:]}"'))
+    voice = LiveVoice(
+        settings, assistant,
+        on_caption=lambda t: overlay.caption_changed.emit(t),
+        on_level=lambda lvl: overlay.level_changed.emit(min(1.0, lvl)),
+        # the flame shows "working" while a task runs; otherwise listening / speaking
+        on_voice_state=lambda s: None if agent.task_running else overlay.state_changed.emit(s))
 
     def takeover(why: str) -> None:
         if agent.task_running and not agent.cancel.is_set():
@@ -71,7 +78,12 @@ def main() -> None:
     def set_muted(m: bool) -> None:
         voice.muted = m
 
-    overlay = Overlay(on_text=voice.send_text, on_stop=stop, on_resume=resume, on_mute=set_muted)
+    def stop_task() -> None:
+        agent.cancel.set()
+        decide(False)
+        status("Stopped")
+
+    overlay = Overlay(on_text=voice.send_text, on_stop=stop_task, on_mute=set_muted, on_quit=stop)
     overlay.set_decision_handler(decide)
     overlay.show()
 

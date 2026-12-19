@@ -68,35 +68,88 @@ def type_text(text: str, force: bool = False) -> str:
         return (f"error: nothing typeable is focused (focus is on {focus_desc}). "
                 "Use type_into(element_id, text) on the text field, or click it first. "
                 "Use force=true only for apps without fields (terminals, games).")
-    win32.type_unicode(text)
-    return f"typed {len(text)} characters into {focus_desc or win32._title(hwnd)}"
+    before = _read_value(focused)
+    how = _enter_text(text, terminal=force)
+    return _verify(focused, before, text, f"typed {len(text)} characters into "
+                   f"{focus_desc or win32._title(hwnd)} ({how})")
 
 
-def type_into(snapshot: Snapshot | None, element_id: int, text: str, clear: bool = True) -> str:
+def type_into(snapshot: Snapshot | None, element_id: int, text: str, clear: bool | None = None) -> str:
+    """Type into a specific field. Single-line fields are cleared first by default;
+    documents (Notepad, Word…) never are — text goes in at the cursor, nothing gets wiped."""
     el = _element(snapshot, element_id)
     if el is None:
         return f"error: no element [{element_id}] on screen now; look again"
     if win32.ensure_target_focused() is None:
         return "error: couldn't bring the app window to the front"
+    is_document = el.kind == "DocumentControl"
+    if clear is None:
+        clear = not is_document
     try:
         el.control.SetFocus()
     except Exception:
         pass
-    win32.click_at(*_center(el.rect))
-    time.sleep(0.1)
+    if not is_document:  # clicking a document would move the cursor to a random spot
+        win32.click_at(*_center(el.rect))
+    time.sleep(0.12)
     if clear:
         win32.press_combo("ctrl+a")
         win32.press_combo("backspace")
-    win32.type_unicode(text)
-    time.sleep(0.15)
+        time.sleep(0.05)
+    before = "" if clear else _read_value(el.control)
+    how = _enter_text(text)
+    return _verify(el.control, before, text, f"typed into [{element_id}] ({how})")
+
+
+def _enter_text(text: str, terminal: bool = False) -> str:
+    """Paste when possible (exact and instant in every app tested); type slowly otherwise."""
+    if not terminal and win32.paste_text(text):
+        return "pasted"
+    win32.type_slow(text)
+    return "typed"
+
+
+def _read_value(ctrl) -> str | None:
+    """Read a field's text. TextPattern first: Notepad's ValuePattern drops the end of the text
+    when it contains emoji (it counts characters, not UTF-16 units)."""
+    if ctrl is None:
+        return None
     try:
-        value = el.control.GetValuePattern().Value or ""
+        tp = ctrl.GetTextPattern()
+        if tp is not None:
+            return tp.DocumentRange.GetText(-1) or ""
     except Exception:
-        return f"typed {len(text)} characters into {el.describe()} (couldn't read back the value)"
+        pass
+    try:
+        return ctrl.GetValuePattern().Value or ""
+    except Exception:
+        return None
+
+
+def _contains(field: str, text: str) -> bool:
+    """Does the field contain `text`? Tolerates apps (Windows 11 Notepad) whose accessibility API
+    counts emoji as one character and so cuts off the last UTF-16 units of the field."""
     norm = lambda s: s.replace("\r\n", "\n").replace("\r", "\n")  # noqa: E731
-    if norm(text) in norm(value):
-        return f"typed into [{element_id}] — verified, field now contains the text"
-    return f"warning: typed into [{element_id}] but the field shows \"{value[:120]}\" — check it"
+    field, text = norm(field), norm(text)
+    if text in field:
+        return True
+    wide = sum(1 for ch in text if ord(ch) > 0xFFFF)
+    if not wide:
+        return False
+    strip = lambda s: "".join(ch for ch in s if ord(ch) <= 0xFFFF and not 0xD800 <= ord(ch) <= 0xDFFF)  # noqa: E731
+    head = strip(text)[: max(0, len(strip(text)) - wide)]
+    return bool(head) and head in strip(field)
+
+
+def _verify(ctrl, before: str | None, text: str, done_msg: str) -> str:
+    time.sleep(0.15)
+    after = _read_value(ctrl)
+    if after is None or before is None:
+        return done_msg + " — couldn't read the field back; check the screenshot"
+    if _contains(after, text):
+        return done_msg + " — verified, the text is there exactly"
+    return (f"warning: {done_msg}, but the field now shows \"{after[-160:]}\" — "
+            "the text didn't go in exactly; check it")
 
 
 def hotkey(keys: str) -> str:

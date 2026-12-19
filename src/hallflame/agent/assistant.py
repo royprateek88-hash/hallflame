@@ -12,6 +12,7 @@ from typing import Awaitable, Callable
 
 from hallflame.agent.core import Agent
 from hallflame.agent.planner import Planner
+from hallflame.agent.tools import INSTANT_TOOLS
 from hallflame.agent.workflows import Recorder, Store, replay
 
 log = logging.getLogger(__name__)
@@ -53,11 +54,34 @@ class Assistant:
             elif name == "list_workflows":
                 names = self.store.names()
                 await reply("saved routines: " + ", ".join(names) if names else "no saved routines yet")
+            elif name in INSTANT_TOOLS:
+                await reply(await self._instant(name, args))
             else:
                 await reply(f"error: unknown tool {name}")
         except Exception as exc:  # never leave the voice model waiting
             log.exception("tool %s failed", name)
             await reply(f"error: {type(exc).__name__}: {exc}")
+
+    async def _instant(self, name: str, args: dict) -> str:
+        """One-step commands straight from the voice model: no planner, no screenshots."""
+        if self.busy:
+            return "busy: a task is running — stop it first or use add_to_task"
+        tool = INSTANT_TOOLS[name]
+        args = dict(args)
+        if name == "open_url":
+            url = str(args.pop("url", "")).strip()
+            if url and "://" not in url:
+                url = "https://" + url
+            args = {"name": url}
+        self.agent.cancel.clear()
+        if tool in ("type_text", "hotkey"):  # these act on the window the user is in; give the screen a look
+            await self.agent.observe(with_screenshot=False)
+        result = await self.agent.call(tool, args)
+        if self.recorder:
+            self.recorder.start(f"{name} {args}")
+            self.recorder.record(tool, args, result)
+            self.recorder.finish(not result.startswith(("error", "denied", "warning")))
+        return result
 
     async def _start(self, coro, reply: Reply) -> None:
         if self.busy:

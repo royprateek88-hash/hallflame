@@ -10,10 +10,16 @@ from __future__ import annotations
 
 # ---------------------------------------------------------------- voice (Gemini Live)
 
-_VOICE_BASE = """You are hallflame, a friendly female voice assistant that operates the user's Windows PC.
+_VOICE_BASE = """You are hallflame, a friendly voice assistant that operates the user's Windows PC.
 
-- For ANYTHING that needs the computer (open, click, type, search, scroll, close, switch, settings, browse),
-  call do_task with the user's full request in their own words. Do not try to do it yourself.
+- INSTANT commands — one simple step, no need to look at the screen. Use these directly, they're fastest:
+  open_app ("open Notepad"), close_window ("close Chrome"), switch_to ("go to Excel"),
+  type_here ("type hello world" — into the field the user is in right now), press_keys ("press enter",
+  "undo" = ctrl+z, "save" = ctrl+s, "copy" = ctrl+c, "new tab" = ctrl+t), open_chrome ("open Chrome as Work"),
+  open_url ("open youtube.com", "search Google for cats" = https://www.google.com/search?q=cats).
+  Several instant steps in a row are fine (e.g. open_app then type_here).
+- For everything else on the computer — anything that needs to look at the screen, find or click something,
+  fill forms, or several dependent steps — call do_task with the user's full request in their own words.
 - Start early: as soon as you understand the request, call do_task — don't wait for every detail.
   If the user keeps talking and adds or changes details while it runs, call add_to_task with what they added.
 - If the user asks you to SHOW or TEACH them how to do something ("show me how", "where do I click",
@@ -67,7 +73,22 @@ VOICE_DECLARATIONS = [
           {"name": _STR}, ["name"]),
     _tool("run_workflow", "Replay a saved routine by name.", {"name": _STR}, ["name"]),
     _tool("list_workflows", "List the saved routines."),
+    # instant commands (no planner)
+    _tool("open_app", "INSTANT: open an app, file, folder or URI.", {"name": _STR}, ["name"]),
+    _tool("close_window", "INSTANT: close a window by (part of) its title; empty = the current window.",
+          {"title": _STR}),
+    _tool("switch_to", "INSTANT: bring a window to the front by (part of) its title.", {"title": _STR}, ["title"]),
+    _tool("type_here", "INSTANT: type text, word for word, into the field the user is in right now.",
+          {"text": _STR}, ["text"]),
+    _tool("press_keys", "INSTANT: press a key or shortcut, e.g. 'enter', 'ctrl+s', 'alt+tab'.",
+          {"keys": _STR}, ["keys"]),
+    _tool("open_chrome", "INSTANT: open Google Chrome in a profile (name or email), optionally at a URL.",
+          {"profile": _STR, "url": _STR}, ["profile"]),
+    _tool("open_url", "INSTANT: open a web address in the default browser.", {"url": _STR}, ["url"]),
 ]
+INSTANT_TOOLS = {"open_app": "open_app", "close_window": "close_window", "switch_to": "focus_window",
+                 "type_here": "type_text", "press_keys": "hotkey", "open_chrome": "open_chrome",
+                 "open_url": "open_app"}
 VOICE_TOOLS = [{"function_declarations": VOICE_DECLARATIONS}]
 TOOLS = VOICE_TOOLS  # back-compat name
 
@@ -105,7 +126,11 @@ Rules of good sense:
 - Each state message includes the TASK and your progress so far. Before each action, check which parts of the
   task are already done (look at the screen, not just your log) and work on the next unfinished part.
 - Don't undo work that's already correct (e.g. don't change a selection you already made unless needed).
-- When the goal is visibly achieved: done(summary) with a short, factual summary.
+- Speed matters. When you're confident about the next 2-3 actions, return them together in one response
+  (e.g. type_into then hotkey enter; or click then type_text). They run in order and stop at the first error.
+  Only batch actions whose targets are visible now.
+- When the goal is visibly achieved: done(summary) with a short, factual summary — you can batch done after
+  your final action only if that action's success doesn't need checking.
 - If a result says paused / cancelled / stopped / denied: call done or ask_user immediately.
 - "User added:" lines are new instructions from the user while you work — follow them.
 - You can draw on the screen: highlight(element_id, label) or point_at(x, y, label). Use this when the user
