@@ -15,6 +15,7 @@ from hallflame.safety.gate import needs_approval
 log = logging.getLogger(__name__)
 
 AskApproval = Callable[[str], Awaitable[bool]]
+ACTING_TOOLS = {"click", "type_text", "hotkey", "scroll", "open_app", "focus_window", "close_window", "open_chrome"}
 _com_guards: list = []
 
 
@@ -72,7 +73,7 @@ class Agent:
         finally:
             self.acting.clear()
 
-        if self._speed == "careful" and name != "wait":
+        if self._speed == "careful" and name in ACTING_TOOLS:
             self._snapshot = await self._run(uia.capture)
             result += "\n\nScreen now:\n" + self._snapshot.to_text()
         return result
@@ -92,6 +93,16 @@ def _dispatch(name: str, args: dict, snapshot: uia.Snapshot | None) -> str:
             return actions.open_app(args["name"])
         case "wait":
             return actions.wait(float(args.get("seconds", 1)))
+        case "list_windows":
+            return actions.list_windows()
+        case "focus_window":
+            return actions.focus_window(args["title"])
+        case "close_window":
+            return actions.close_window(args.get("title", ""))
+        case "chrome_profiles":
+            return actions.chrome_profiles()
+        case "open_chrome":
+            return actions.open_chrome(args["profile"], args.get("url", ""))
     return f"error: unknown tool {name}"
 
 
@@ -103,4 +114,9 @@ def _describe(name: str, args: dict, target: str) -> str:
         "scroll": "Scrolling",
         "open_app": f"Opening {args.get('name', '')}",
         "wait": "Waiting",
+        "list_windows": "Checking open windows",
+        "focus_window": f"Switching to {args.get('title', '')}",
+        "close_window": f"Closing {args.get('title') or 'window'}",
+        "chrome_profiles": "Checking Chrome profiles",
+        "open_chrome": f"Opening Chrome ({args.get('profile', '')})",
     }.get(name, name)

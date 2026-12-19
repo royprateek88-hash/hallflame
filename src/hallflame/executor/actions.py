@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import time
 
+from hallflame.executor import chrome, win32
 from hallflame.perception.uia import Snapshot
 
 
@@ -17,21 +18,21 @@ def click(snapshot: Snapshot, element_id: int) -> str:
 
 
 def type_text(text: str) -> str:
-    import uiautomation as auto
-
-    # SendKeys treats {} as special; escape braces so text is typed literally.
-    auto.SendKeys(text.replace("{", "{{}").replace("}", "{}}"), interval=0.005, waitTime=0)
-    return f"typed {len(text)} chars"
+    hwnd = win32.ensure_target_focused()
+    if hwnd is None:
+        return "error: couldn't bring an app window to the front to type into"
+    win32.type_unicode(text)
+    return f"typed exactly {len(text)} characters into \"{win32._title(hwnd)}\""
 
 
 def hotkey(keys: str) -> str:
-    """keys like 'ctrl+s' or 'alt+f4'."""
-    import uiautomation as auto
-
-    mods = {"ctrl": "{Ctrl}", "alt": "{Alt}", "shift": "{Shift}", "win": "{Win}"}
-    parts = [p.strip().lower() for p in keys.split("+")]
-    seq = "".join(mods.get(p, "{" + p.capitalize() + "}" if len(p) > 1 else p) for p in parts)
-    auto.SendKeys(seq, waitTime=0)
+    try:
+        win32.parse_combo(keys)
+    except ValueError as exc:
+        return f"error: {exc}"
+    if win32.ensure_target_focused() is None:
+        return "error: couldn't bring an app window to the front"
+    win32.press_combo(keys)
     return f"pressed {keys}"
 
 
@@ -47,6 +48,42 @@ def open_app(name: str) -> str:
     subprocess.Popen(["cmd", "/c", "start", "", name], shell=False)
     time.sleep(0.8)
     return f"opened {name}"
+
+
+def list_windows() -> str:
+    wins = win32.list_windows()
+    return "\n".join(f"- {title}" for _h, title in wins) or "no open windows"
+
+
+def focus_window(title: str) -> str:
+    found = win32.find_window(title)
+    if not found:
+        return f"error: no window matching '{title}'. Open windows:\n{list_windows()}"
+    ok = win32.focus(found[0])
+    return f'focused "{found[1]}"' if ok else f'error: Windows refused to focus "{found[1]}"'
+
+
+def close_window(title: str = "") -> str:
+    found = win32.find_window(title) if title else None
+    hwnd = found[0] if found else (None if title else win32.target_window())
+    if hwnd is None:
+        return f"error: no window matching '{title}'. Open windows:\n{list_windows()}"
+    name = win32._title(hwnd)
+    win32.close(hwnd)
+    time.sleep(0.4)
+    still = any(h == hwnd for h, _t in win32.list_windows())
+    return (f'asked "{name}" to close, but it is still open (maybe a save prompt — call look())'
+            if still else f'closed "{name}"')
+
+
+def chrome_profiles() -> str:
+    return chrome.describe_profiles()
+
+
+def open_chrome(profile: str, url: str = "") -> str:
+    out = chrome.open_profile(profile, url)
+    time.sleep(1.0)
+    return out
 
 
 def wait(seconds: float) -> str:

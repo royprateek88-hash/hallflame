@@ -14,6 +14,7 @@ class Settings:
     live_model: str = "gemini-3.1-flash-live-preview"
     voice: str = "Puck"
     speed: str = "fast"  # "fast" | "careful"
+    talk: str = "brief"  # "brief" | "chatty" | "silent"
 
     @classmethod
     def load(cls) -> "Settings":
@@ -29,4 +30,5 @@ class Settings:
             live_model=os.getenv("HALLFLAME_LIVE_MODEL", cls.live_model),
             voice=os.getenv("HALLFLAME_VOICE", cls.voice),
             speed=speed,
+            talk=os.getenv("HALLFLAME_TALK", "brief").lower(),
         )

@@ -43,10 +43,28 @@ class Snapshot:
         return "\n".join(lines)
 
 
-def capture(max_depth: int = 25) -> Snapshot:
+def capture(max_depth: int = 40) -> Snapshot:
+    import time
+
     import uiautomation as auto
 
-    win = auto.GetForegroundControl().GetTopLevelControl()
+    from hallflame.executor import win32
+
+    hwnd = win32.target_window()  # never hallflame's own overlay
+    if hwnd is None:
+        return Snapshot("(no app window)", [])
+    win = auto.ControlFromHandle(hwnd)
+    snap = _walk(win, max_depth)
+    # Chromium apps (Chrome, Edge, Electron) build their accessibility tree lazily on first query.
+    if len(snap.elements) < 10 and win.ClassName.startswith("Chrome_WidgetWin"):
+        time.sleep(0.4)
+        snap = _walk(win, max_depth)
+    return snap
+
+
+def _walk(win, max_depth: int) -> Snapshot:
+    import uiautomation as auto
+
     elements: list[Element] = []
     for ctrl, _depth in auto.WalkControl(win, maxDepth=max_depth):
         if ctrl.ControlTypeName not in INTERACTIVE or ctrl.IsOffscreen:

@@ -38,7 +38,7 @@ def main() -> None:
 
     status = lambda text: overlay.status_changed.emit(text)  # noqa: E731
     agent = Agent(ask_approval, status, speed=settings.speed)
-    voice = LiveVoice(settings, agent)
+    voice = LiveVoice(settings, agent, on_caption=lambda t: status(f'"{t[-80:]}"'))
 
     def pause(why: str) -> None:
         if not agent.paused.is_set():

@@ -11,7 +11,7 @@ from google import genai
 from google.genai import types
 
 from hallflame.agent.core import Agent
-from hallflame.agent.tools import SYSTEM_PROMPT, TOOLS
+from hallflame.agent.tools import TOOLS, system_prompt
 from hallflame.config import Settings
 
 log = logging.getLogger(__name__)
@@ -20,8 +20,10 @@ IN_RATE, OUT_RATE, CHUNK = 16_000, 24_000, 1_600  # 100 ms mic chunks
 
 
 class LiveVoice:
-    def __init__(self, settings: Settings, agent: Agent):
+    def __init__(self, settings: Settings, agent: Agent, on_caption=lambda _t: None):
         self.settings = settings
+        self._on_caption = on_caption
+        self._caption = ""
         self.agent = agent
         self.muted = False
         self._text_queue: asyncio.Queue[str] = asyncio.Queue()
@@ -38,7 +40,8 @@ class LiveVoice:
         client = genai.Client(api_key=self.settings.api_key, http_options={"api_version": "v1alpha"})
         config = types.LiveConnectConfig(
             response_modalities=["AUDIO"],
-            system_instruction=SYSTEM_PROMPT,
+            system_instruction=system_prompt(self.settings.talk),
+            output_audio_transcription=types.AudioTranscriptionConfig(),
             tools=TOOLS,
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
@@ -74,8 +77,14 @@ class LiveVoice:
                 async for msg in session.receive():
                     if msg.data:
                         speaker.write(np.frombuffer(msg.data, dtype=np.int16))
-                    if msg.server_content and msg.server_content.interrupted:
+                    sc = msg.server_content
+                    if sc and sc.interrupted:
                         speaker.abort(); speaker.start()  # user barged in: drop queued audio
+                    if sc and sc.output_transcription and sc.output_transcription.text:
+                        self._caption += sc.output_transcription.text
+                        self._on_caption(self._caption.strip())
+                    if sc and sc.turn_complete:
+                        self._caption = ""
                     if msg.tool_call:
                         responses = []
                         for fc in msg.tool_call.function_calls:
