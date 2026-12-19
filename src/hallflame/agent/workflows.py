@@ -135,6 +135,13 @@ async def replay(agent, wf: Workflow, settle: float = 0.6) -> tuple[bool, str]:
                     if found is not None:
                         break
                     await asyncio.sleep(0.5)
+                if found is None:  # maybe it's just scrolled out of sight: bring it into view and look again
+                    from hallflame.executor import actions
+
+                    if await agent._run(actions.scroll_into_view, step.element["kind"], step.element["name"]):
+                        await asyncio.sleep(0.3)
+                        await agent.observe(with_screenshot=False)
+                        found = resolve(agent.last_snapshot, step.element)
                 if found is None:
                     return False, (f"step {i}/{len(wf.steps)}: couldn't find {step.element['kind']} "
                                    f"\"{step.element['name']}\" on screen")

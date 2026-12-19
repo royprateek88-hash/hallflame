@@ -7,6 +7,7 @@ Hindi, etc.) is typed literally regardless of keyboard layout or IME.
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import time
 from ctypes import wintypes
@@ -377,25 +378,56 @@ def cursor_pos() -> tuple[int, int]:
     return pt.x, pt.y
 
 
-GLIDE_SECONDS = 0.16  # visible but quick: you can follow where hallflame is going
+GLIDE_MIN, GLIDE_MAX = 0.12, 0.32  # seconds: short hops are quick, long trips take a little longer
+GLIDE_HZ = 240                      # cursor updates per second (smooth on 60-240 Hz displays)
 on_cursor_move = None  # optional callback(x, y) — the overlay draws a halo that follows the cursor
 
+_winmm = ctypes.WinDLL("winmm")
 
-def glide_to(x: int, y: int, seconds: float = GLIDE_SECONDS, on_move=None) -> None:
-    """Move the real cursor smoothly (ease-out) so you can see where hallflame is going."""
+
+def _precise_sleep(until: float) -> None:
+    """Sleep until a perf_counter deadline with ~1 ms accuracy (time.sleep alone ticks at ~15 ms)."""
+    while True:
+        left = until - time.perf_counter()
+        if left <= 0:
+            return
+        if left > 0.002:
+            time.sleep(left - 0.0015)
+
+
+def glide_to(x: int, y: int, seconds: float | None = None, on_move=None) -> None:
+    """Move the real cursor smoothly so you can see where hallflame is going.
+
+    Time-based (not step-based) with a smooth ease-in-out curve and a high-resolution timer, so the
+    motion is fluid instead of jumping in 15 ms ticks.
+    """
     sx, sy = cursor_pos()
-    dist = abs(x - sx) + abs(y - sy)
-    steps = max(1, min(24, int(dist / 40)))
-    for i in range(1, steps + 1):
-        t = i / steps
-        e = 1 - (1 - t) ** 3
-        px, py = round(sx + (x - sx) * e), round(sy + (y - sy) * e)
-        move_to(px, py)
-        for cb in (on_move, on_cursor_move):
-            if cb:
-                cb(px, py)
-        if i < steps:
-            time.sleep(seconds / steps)
+    dist = math.hypot(x - sx, y - sy)
+    if dist < 2:
+        move_to(x, y)
+        return
+    if seconds is None:  # ~0.12 s for a short hop, up to ~0.32 s across the screen
+        seconds = min(GLIDE_MAX, GLIDE_MIN + dist / 6000)
+    _winmm.timeBeginPeriod(1)
+    try:
+        start = time.perf_counter()
+        frame = 1 / GLIDE_HZ
+        n = 0
+        while True:
+            t = min(1.0, (time.perf_counter() - start) / seconds)
+            e = t * t * (3 - 2 * t) if t < 1 else 1.0  # smoothstep: gentle start and stop
+            px, py = round(sx + (x - sx) * e), round(sy + (y - sy) * e)
+            move_to(px, py)
+            n += 1
+            if n % 4 == 0 or t >= 1:  # the halo doesn't need every sub-frame
+                for cb in (on_move, on_cursor_move):
+                    if cb:
+                        cb(px, py)
+            if t >= 1:
+                return
+            _precise_sleep(start + n * frame)
+    finally:
+        _winmm.timeEndPeriod(1)
 
 
 def click_at(x: int, y: int, button: str = "left", double: bool = False, glide: bool = True) -> None:

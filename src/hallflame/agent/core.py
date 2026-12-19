@@ -12,6 +12,7 @@ from typing import Awaitable, Callable
 from hallflame.executor import actions
 from hallflame.perception import screen, uia
 from hallflame.safety.gate import needs_approval
+from hallflame.safety.intent import blocked as intent_blocked
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +60,9 @@ class Agent:
         self.cancel = threading.Event()    # current task cancelled
         self.acting = threading.Event()    # set while hallflame moves the mouse
         self.last_action_end = 0.0
+        self.snapshot_time = 0.0  # when the screen was last read
         self.extra_instructions: list[str] = []  # follow-ups the user adds while a task runs
+        self.task_text = ""  # what the user asked for (hard rules like 'don't save' are checked against it)
 
     # ------------------------------------------------------------------ helpers
 
@@ -95,6 +98,7 @@ class Agent:
 
     def add_instruction(self, text: str) -> None:
         self.extra_instructions.append(text)
+        self.task_text += "\n" + text
 
     def take_instructions(self) -> list[str]:
         out, self.extra_instructions = self.extra_instructions, []
@@ -124,6 +128,7 @@ class Agent:
             return snap, shot
 
         self._snapshot, self._shot = await self._run(work)
+        self.snapshot_time = time.monotonic()
         windows = await self._run(actions.list_windows)
         text = f"Open windows (front first):\n{windows}\n\nCurrent app:\n{self._snapshot.to_text()}"
         if self._shot is None:
@@ -142,13 +147,19 @@ class Agent:
             return "stopped: the user stopped hallflame. Do not continue."
         if self.cancel.is_set():
             return "cancelled: the user cancelled this task. Stop now."
-        if self.paused.is_set():
-            return "paused: the user took control of the mouse. Stop and ask before continuing."
         return None
+
+    async def wait_while_paused(self, limit: float = 120.0) -> None:
+        """The user grabbed the mouse: hold the next action until they let go (or cancel)."""
+        waited = 0.0
+        while self.paused.is_set() and not self.cancel.is_set() and not self.stopped.is_set() and waited < limit:
+            await asyncio.sleep(0.1)
+            waited += 0.1
 
     # ------------------------------------------------------------------ act
 
     async def call(self, name: str, args: dict) -> str:
+        await self.wait_while_paused()
         if (b := self.blocked()):
             return b
         if self.mode == "guide" and name not in GUIDE_TOOLS:
@@ -161,6 +172,11 @@ class Agent:
             self.status("Your turn — follow the highlight")
             return await self._run(actions.wait_for_change, float(args.get("seconds", 30)), self.cancel)
 
+        if name in ("click_named", "type_named"):  # instant "click Save" / "type X in the search box"
+            name, args = await self._resolve_named(name, args)
+            if name.startswith("error"):
+                return name
+
         target_name, target_rect = "", None
         if name in ("click", "type_into") or (name == "scroll" and args.get("element_id") is not None):
             el = self._snapshot.elements.get(int(args.get("element_id", -1))) if self._snapshot else None
@@ -172,6 +188,10 @@ class Agent:
             if self._shot:
                 x, y = self._shot.to_screen(float(args.get("x", 0)), float(args.get("y", 0)))
                 target_rect = (x - 14, y - 14, x + 14, y + 14)
+
+        if (why_not := intent_blocked(self.task_text, name, args, target_name)):
+            log.info("%s %s -> %s", name, args, why_not)
+            return why_not
 
         window = self._snapshot.window_title if self._snapshot else ""
         reason = needs_approval(name, args, target_name, window)
@@ -199,6 +219,38 @@ class Agent:
             self._ripple(target_rect)  # a ripple where hallflame clicked
         self._log_step(name, args, target_name, result)
         return result
+
+    async def _resolve_named(self, name: str, args: dict) -> tuple[str, dict]:
+        """Find an element by its visible name on the current screen (no AI needed)."""
+        wanted = str(args.get("name") or args.get("field") or "")
+        fresh = time.monotonic() - self.snapshot_time < 1.2 and self.snapshot_time > self.last_action_end
+        el = find_named(self._snapshot, wanted, text_field=name == "type_named") if fresh else None
+        if el is None:  # not on the screen-feed's latest reading (or it's stale): read the screen now
+            await self.observe(with_screenshot=False)
+            el = find_named(self._snapshot, wanted, text_field=name == "type_named")
+        if el is None and wanted.strip():  # maybe it's in another open window: look behind the front one
+            el = await self._find_in_other_windows(wanted, text_field=name == "type_named")
+        if el is None:
+            return f"error: couldn't find \"{wanted}\" on screen — use do_task instead", {}
+        if name == "click_named":
+            return "click", {"element_id": el.id, "double": bool(args.get("double", False))}
+        return "type_into", {"element_id": el.id, "text": str(args.get("text", ""))}
+
+    async def _find_in_other_windows(self, wanted: str, text_field: bool, limit: int = 4):
+        from hallflame.executor import win32
+
+        front = self._snapshot.hwnd if self._snapshot else None
+        for hwnd, _title in win32.list_windows()[:limit + 1]:
+            if hwnd == front:
+                continue
+            snap = await self._run(uia.capture, 40, hwnd)
+            el = find_named(snap, wanted, text_field=text_field)
+            if el is not None:
+                await self._run(win32.focus, hwnd)
+                self._snapshot = await self._run(uia.capture, 40, hwnd)  # fresh ids, now in front
+                self.snapshot_time = time.monotonic()
+                return find_named(self._snapshot, wanted, text_field=text_field)
+        return None
 
     def _ripple(self, rect) -> None:
         from hallflame.overlay.drawings import RIPPLE_SECONDS
@@ -264,6 +316,8 @@ def _dispatch(name: str, args: dict, snapshot, shot) -> str:
             return actions.focus_window(a["title"])
         case "close_window":
             return actions.close_window(a.get("title", ""))
+        case "window_state":
+            return actions.window_state(str(a.get("action", "")), a.get("title", ""))
         case "chrome_profiles":
             return actions.chrome_profiles()
         case "open_chrome":
@@ -283,6 +337,54 @@ def _describe(name: str, args: dict, target: str) -> str:
         "wait": "Waiting",
         "focus_window": f"Switching to {args.get('title', '')}",
         "close_window": f"Closing {args.get('title') or 'window'}",
+        "window_state": f"{str(args.get('action', '')).capitalize()} {args.get('title') or 'window'}",
         "chrome_profiles": "Checking Chrome profiles",
         "open_chrome": f"Opening Chrome ({args.get('profile', '')})",
     }.get(name, name)
+
+
+TEXT_KINDS = {"EditControl", "DocumentControl", "ComboBoxControl"}
+CLICK_KINDS = {"ButtonControl", "HyperlinkControl", "MenuItemControl", "ListItemControl", "TabItemControl",
+               "CheckBoxControl", "RadioButtonControl", "TreeItemControl", "SplitButtonControl", "DataItemControl"}
+
+
+def find_named(snapshot, wanted: str, text_field: bool = False):
+    """Best element whose name matches what the user said ("save", "search box", "Item 150")."""
+    if snapshot is None:
+        return None
+    if not wanted.strip():  # "type X here" with no field named: use the only text box, if there's one
+        fields = [e for e in snapshot.elements.values() if e.kind in TEXT_KINDS]
+        return fields[0] if text_field and len(fields) == 1 else None
+    w = wanted.lower().strip()
+    for filler in (" button", " box", " field", " link", " tab", "the "):
+        w = w.replace(filler, " ")
+    w = " ".join(w.split())
+    kinds = TEXT_KINDS if text_field else CLICK_KINDS
+    best, best_score = None, 0
+    for el in snapshot.elements.values():
+        name = (el.name or "").lower().strip()
+        if not name:
+            continue
+        if name == w:
+            score = 100
+        elif name.startswith(w) or w.startswith(name):
+            score = 70
+        elif w in name:
+            score = 50
+        elif all(part in name for part in w.split()):
+            score = 40
+        else:
+            continue
+        if el.kind in kinds:
+            score += 20
+        elif text_field:
+            continue  # typing needs a text field
+        if "disabled" in el.states:
+            score -= 30
+        if score > best_score:
+            best, best_score = el, score
+    if best is None and text_field:  # "type X in the search box" with an unnamed box: use the only field
+        fields = [e for e in snapshot.elements.values() if e.kind in TEXT_KINDS]
+        if len(fields) == 1:
+            return fields[0]
+    return best

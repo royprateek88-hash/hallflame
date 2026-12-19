@@ -11,9 +11,11 @@ Two brains:
 
 ## On screen
 
-A small flame at the bottom-center of the screen — that's all, no running commentary. It shows state at a glance: dim when idle, pulsing with your voice, bright while speaking, a spinning ring while working, amber when it needs your OK. While hallflame is in control, the screen edges glow, its cursor glides visibly to each target, and a ripple shows where it clicked. Text only appears for an approval, a question or an error. Hover the flame for mute / type; drag it anywhere; right-click to quit.
+A small flame at the **top-center** of the screen — no running commentary. It shows state at a glance: dim when idle, pulsing with your voice, bright while speaking, a spinning ring while working, amber when it needs your OK. While hallflame is in control, the screen edges glow, the real cursor glides smoothly to each target, and a ripple shows where it clicked. Text only appears for an approval, a question or an error. Hover the flame for mute / type; drag it anywhere; right-click to quit.
 
-**Interrupting:** just talk over it (it hears you once you're clearly louder than its own voice), press **Esc** once, or click the flame. **Esc twice** (or moving the mouse) cancels a running task.
+**You're always in charge:** move the mouse and hallflame pauses, then carries on ~1.5 s after you let go. **Esc** once (or click the flame, or just talk over it) stops it talking; **Esc twice** within a second cancels the task. **Ctrl+Alt+Space** toggles the microphone from anywhere.
+
+**It sees what you see:** like Skydive, the voice model watches the active window (frames + a numbered list of what's clickable), so simple and short multi-step requests are done directly in a few seconds. Long or complex tasks go to the task brain. See [docs/SKYDIVE_RESEARCH.md](docs/SKYDIVE_RESEARCH.md).
 
 ## Features
 
@@ -33,7 +35,11 @@ A small flame at the bottom-center of the screen — that's all, no running comm
 - Stays inside the task; won't improvise workarounds — asks instead
 - Echo guard: the mic is muted while hallflame speaks, so it doesn't hear itself
 
-## Quick start
+## Download / build the app
+
+`powershell -File packaging/build_exe.ps1` builds `dist/hallflame/hallflame.exe` (and a zip). On first start it asks for your free Gemini key and remembers it in `%APPDATA%\hallflame`; logs go to `%APPDATA%\hallflame\logs`.
+
+## Quick start (from source)
 
 Windows 10/11, Python 3.11+, [uv](https://docs.astral.sh/uv/).
 

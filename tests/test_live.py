@@ -4,6 +4,8 @@ They only ever drive the throwaway test form.
 """
 
 import asyncio
+import sys
+from pathlib import Path
 import logging
 import threading
 import time
@@ -61,24 +63,36 @@ def test_voice_model_hands_off_exact_text(settings):
         async with client.aio.live.connect(model=settings.live_model, config=cfg) as s:
             await s.send_client_content(turns=types.Content(role="user", parts=[types.Part(text=text)]),
                                         turn_complete=True)
-            async for m in s.receive():
-                if m.tool_call:
-                    calls += [(fc.name, dict(fc.args or {})) for fc in m.tool_call.function_calls]
-                    break
-                if m.server_content and m.server_content.turn_complete:
+            for _round in range(3):  # answer each command with "ok" and see what it does next
+                got = False
+                async for m in s.receive():
+                    if m.tool_call:
+                        got = True
+                        fcs = m.tool_call.function_calls
+                        calls += [(fc.name, dict(fc.args or {})) for fc in fcs]
+                        await s.send_tool_response(function_responses=[types.FunctionResponse(
+                            id=fc.id, name=fc.name, response={"result": "ok"}) for fc in fcs])
+                        break
+                    if m.server_content and m.server_content.turn_complete:
+                        break
+                if not got or any(n in ("do_task", "type_here", "type_in", "window_state") for n, _ in calls):
                     break
         return calls
 
     calls = asyncio.run(asyncio.wait_for(ask(f'Type "{EXACT}" into the Name box of the test form.'), 60))
-    assert calls and calls[0][0] in ("do_task", "type_here"), calls
-    assert EXACT in (calls[0][1].get("task") or calls[0][1].get("text") or ""), calls
+    typed = [a for n, a in calls if n in ("do_task", "type_here", "type_in")]
+    assert typed and EXACT in (typed[0].get("task") or typed[0].get("text") or ""), calls
 
     calls = asyncio.run(asyncio.wait_for(ask("Open Notepad."), 60))
     assert calls and calls[0][0] == "open_app" and "notepad" in calls[0][1]["name"].lower(), \
         f"simple commands should take the instant path: {calls}"
 
     calls = asyncio.run(asyncio.wait_for(ask(f'type {EXACT}'), 60))
-    assert calls and calls[0][0] == "type_here" and calls[0][1]["text"] == EXACT, calls
+    assert calls and calls[0][0] in ("type_here", "type_in") and calls[0][1]["text"] == EXACT, calls
+
+    calls = asyncio.run(asyncio.wait_for(ask("Minimize this window."), 60))
+    assert any(n == "window_state" and a.get("action") == "minimize" for n, a in calls), calls
+    assert not any(n == "close_window" for n, _ in calls), f"minimize must never become close: {calls}"
 
     calls = asyncio.run(asyncio.wait_for(ask("Show me how to save the test form, I want to learn."), 60))
     assert calls and calls[0][0] == "do_task" and calls[0][1].get("mode") == "guide", calls
@@ -178,3 +192,17 @@ def _click_save(title: str) -> None:
 def _quiet_logs():
     for n in ("httpx", "google_genai", "google_genai.models", "comtypes"):
         logging.getLogger(n).setLevel(logging.WARNING)
+
+
+def test_voice_model_sees_screen_and_acts_directly():
+    """Skydive-style path: Gemini Live watches the window (screen feed) and acts with instant commands —
+    no task brain. Runs scripts/try_direct.py, which drives a throwaway test form."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    out = subprocess.run([sys.executable, "-u", str(root / "scripts" / "try_direct.py"),
+                          f'Type "{EXACT}" in the Name box, then click Save.'],
+                         capture_output=True, text=True, encoding="utf-8", timeout=180, cwd=root)
+    print(out.stdout[-1500:])
+    assert f"'name': '{EXACT}'" in out.stdout and "'status': 'saved'" in out.stdout, out.stdout[-1500:]
+    assert "tool do_task" not in out.stdout, "should be done directly, without the task brain"

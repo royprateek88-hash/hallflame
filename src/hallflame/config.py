@@ -23,6 +23,51 @@ def _default_workflows() -> Path:
     return Path.home() / ".hallflame" / "workflows"
 
 
+def app_dir() -> Path:
+    """Per-user folder for settings and logs: %APPDATA%\\hallflame."""
+    base = os.environ.get("APPDATA") or str(Path.home())
+    return Path(base) / "hallflame"
+
+
+def user_env_file() -> Path:
+    return app_dir() / ".env"
+
+
+def load_env_files() -> None:
+    """Settings come from (first wins): real environment variables, a .env in the current folder
+    (development), a .env next to hallflame.exe, then %APPDATA%\\hallflame\\.env (written on first run)."""
+    import sys
+
+    candidates = [Path.cwd() / ".env"]
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / ".env")
+    candidates.append(user_env_file())
+    for path in candidates:
+        if path.is_file():
+            load_dotenv(path, override=False)
+
+
+def save_user_setting(name: str, value: str) -> Path:
+    """Write NAME=value into %APPDATA%\\hallflame\\.env (creating it), and apply it to this process."""
+    import re
+
+    path = user_env_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    line = f"{name}={value}"
+    if re.search(rf"^{re.escape(name)}=", text, re.M):
+        text = re.sub(rf"^{re.escape(name)}=.*$", lambda _m: line, text, flags=re.M)
+    else:
+        text = (text.rstrip("\n") + "\n" if text else "") + line + "\n"
+    path.write_text(text, encoding="utf-8")
+    os.environ[name] = value
+    return path
+
+
+class MissingKey(SystemExit):
+    """No Gemini API key configured (the app shows a first-run setup window instead of exiting)."""
+
+
 @dataclass(frozen=True)
 class Settings:
     api_key: str
@@ -31,6 +76,8 @@ class Settings:
     speed: str = "fast"   # "fast" | "careful"
     talk: str = "silent"  # "silent" (default: only questions + failures) | "brief" | "chatty"
     echo_guard: bool = True  # mute the mic while hallflame is speaking
+    screen_feed: bool = True  # stream the active window to the voice model (Skydive-style)
+    start_muted: bool = False  # start with the microphone off (Ctrl+Alt+Space / the mic button turns it on)
 
     # Task brain
     planner_provider: str = "auto"  # auto (Gemini, Groq as backup) | groq | gemini | claude | openai | ollama
@@ -39,8 +86,11 @@ class Settings:
     nvidia_api_key: str = ""
     nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"  # text-only; 2/3 in bench (lightning: 1/3)
     nvidia_vision: bool = False  # True for nvidia/nemotron-3.5-super-vl-120b-a12b (screenshots)
+    openrouter_api_key: str = ""
+    openrouter_model: str = "google/gemma-4-31b-it:free"  # free; images + tools (often busy)
     planner_model: str = "gemini-3.5-flash-lite"  # fastest accurate model in benchmarks (scripts/bench_planner.py)
     planner_fallbacks: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-3.5-flash")
+    planner_thinking: str = "low"  # Gemini thinking level: minimal | low | medium | high ("" = model default)
     claude_model: str = "claude-opus-5-5"
     anthropic_api_key: str = ""
     openai_model: str = "gpt-5.5"
@@ -51,10 +101,10 @@ class Settings:
 
     @classmethod
     def load(cls) -> "Settings":
-        load_dotenv()
+        load_env_files()
         key = os.getenv("GEMINI_API_KEY", "").strip()
         if not key:
-            raise SystemExit("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.")
+            raise MissingKey("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.")
         fallbacks = os.getenv("HALLFLAME_PLANNER_FALLBACKS", ",".join(cls.planner_fallbacks))
         return cls(
             api_key=key,
@@ -63,15 +113,21 @@ class Settings:
             speed=_choice("HALLFLAME_SPEED", "fast", ("fast", "careful")),
             talk=_choice("HALLFLAME_TALK", "silent", ("silent", "brief", "chatty")),
             echo_guard=_flag("HALLFLAME_ECHO_GUARD", True),
+            screen_feed=_flag("HALLFLAME_SCREEN_FEED", True),
+            start_muted=_flag("HALLFLAME_START_MUTED", False),
             planner_provider=_choice("HALLFLAME_PLANNER", "auto",
-                                     ("auto", "groq", "nvidia", "gemini", "claude", "openai", "ollama")),
+                                     ("auto", "groq", "nvidia", "openrouter", "gemini", "claude", "openai",
+                                      "ollama")),
             nvidia_api_key=os.getenv("NVIDIA_API_KEY", "").strip(),
+            openrouter_api_key=os.getenv("OPENROUTER_API_KEY", "").strip(),
+            openrouter_model=os.getenv("HALLFLAME_OPENROUTER_MODEL", cls.openrouter_model),
             nvidia_model=os.getenv("HALLFLAME_NVIDIA_MODEL", cls.nvidia_model),
             nvidia_vision=_flag("HALLFLAME_NVIDIA_VISION", "-vl-" in os.getenv("HALLFLAME_NVIDIA_MODEL", "")),
             groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
             groq_model=os.getenv("HALLFLAME_GROQ_MODEL", cls.groq_model),
             planner_model=os.getenv("HALLFLAME_PLANNER_MODEL", cls.planner_model),
             planner_fallbacks=tuple(m.strip() for m in fallbacks.split(",") if m.strip()),
+            planner_thinking=os.getenv("HALLFLAME_PLANNER_THINKING", cls.planner_thinking).strip().lower(),
             claude_model=os.getenv("HALLFLAME_CLAUDE_MODEL", cls.claude_model),
             anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", ""),
             openai_model=os.getenv("HALLFLAME_OPENAI_MODEL", cls.openai_model),

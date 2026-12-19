@@ -27,29 +27,19 @@ def click(snapshot: Snapshot | None, element_id: int, double: bool = False) -> s
     if win32.ensure_target_focused() is None:
         return "error: couldn't bring the app window to the front"
     x, y = _center(el.rect)
-    # Real mouse click (visible, like a person) — unless something else is on top of that spot,
-    # in which case press the button through UI Automation instead of clicking the wrong thing.
-    if _hit(el.control, x, y) or double or el.kind not in INVOKABLE or not _invoke(el.control):
-        win32.click_at(x, y, double=double)
+    if not _on_screen(x, y) and el.kind in INVOKABLE and _invoke(el.control):
+        return f"clicked {el.describe()} (it was off-screen, pressed it directly)"
+    # Always the real mouse: the cursor glides to the target and clicks, like a person.
+    win32.click_at(x, y, double=double)
     return f"clicked {el.describe()}"
 
 
-def _hit(ctrl, x: int, y: int) -> bool:
-    """Is `ctrl` (or one of its children) what's actually under (x, y)?"""
-    import uiautomation as auto
-
-    try:
-        under = auto.ControlFromPoint(x, y)
-        target = ctrl.GetRuntimeId()
-        for _ in range(6):
-            if under is None:
-                return False
-            if under.GetRuntimeId() == target:
-                return True
-            under = under.GetParentControl()
-    except Exception:
-        return True  # can't tell: a normal click is the best guess
-    return False
+def _on_screen(x: int, y: int) -> bool:
+    w = win32.user32.GetSystemMetrics(78)  # SM_CXVIRTUALSCREEN
+    h = win32.user32.GetSystemMetrics(79)
+    left = win32.user32.GetSystemMetrics(76)
+    top = win32.user32.GetSystemMetrics(77)
+    return left <= x < left + w and top <= y < top + h
 
 
 INVOKABLE = {"ButtonControl", "HyperlinkControl", "MenuItemControl", "SplitButtonControl"}
@@ -218,30 +208,32 @@ def scroll(snapshot: Snapshot | None, direction: str, pages: int = 1, element_id
     hwnd = win32.ensure_target_focused()
     if hwnd is None:
         return "error: couldn't bring an app window to the front"
-    target = el.control if el else auto.ControlFromHandle(hwnd)
-    pattern = _scroll_pattern(target, search_children=el is None)
-
-    if pattern is not None:
-        before = pattern.VerticalScrollPercent
-        amt = auto.ScrollAmount.LargeIncrement if down else auto.ScrollAmount.LargeDecrement
-        for _ in range(pages):
-            try:
-                pattern.Scroll(auto.ScrollAmount.NoAmount, amt, waitTime=0.05)
-            except Exception:
-                break
-        after = pattern.VerticalScrollPercent
-        if abs(after - before) < 0.5:
-            edge = "bottom" if down else "top"
-            return f"no movement: already at the {edge} ({after:.0f}%). Scrolling further won't help."
-        return f"scrolled {direction} {pages} page(s): {before:.0f}% → {after:.0f}%"
-
-    # No scroll pattern (some Chromium/custom views): wheel over the target.
     from hallflame.perception.screen import window_rect
 
+    target = el.control if el else auto.ControlFromHandle(hwnd)
+    pattern = _scroll_pattern(target, search_children=el is None)  # only used to *measure* the position
     rect = el.rect if el else window_rect(hwnd)
+    before = _percent(pattern)
+
+    # The real mouse wheel, over the target — the cursor glides there first, like a person.
+    win32.glide_to(*_center(rect))
     win32.wheel_at(*_center(rect), notches=(-5 if down else 5) * pages)
-    return (f"scrolled {direction} with the mouse wheel; position unknown — "
-            "compare the next screenshot to see if anything moved")
+    time.sleep(0.15)
+
+    after = _percent(pattern)
+    if before is None or after is None:
+        return f"scrolled {direction} with the mouse wheel — check the screen to see what moved"
+    if abs(after - before) < 0.5:
+        edge = "bottom" if down else "top"
+        return f"no movement: already at the {edge} ({after:.0f}%). Scrolling further won't help."
+    return f"scrolled {direction}: {before:.0f}% → {after:.0f}%"
+
+
+def _percent(pattern) -> float | None:
+    try:
+        return float(pattern.VerticalScrollPercent) if pattern is not None else None
+    except Exception:
+        return None
 
 
 # Spoken app names → (process names, window-title hints). Used to find an already-open window.
@@ -321,6 +313,23 @@ def focus_window(title: str) -> str:
     return f'focused "{found[1]}"' if ok else f'error: Windows refused to focus "{found[1]}"'
 
 
+def window_state(action: str, title: str = "") -> str:
+    """minimize | maximize | restore a window (by title, or the current one). Never closes anything."""
+    found = win32.find_window(title) if title else None
+    hwnd = found[0] if found else (None if title else win32.target_window())
+    if hwnd is None:
+        return f"error: no window matching '{title}'. Open windows:\n{list_windows()}"
+    name = win32._title(hwnd)
+    show = {"minimize": 6, "maximize": 3, "restore": 9}.get(action)  # SW_MINIMIZE / SW_MAXIMIZE / SW_RESTORE
+    if show is None:
+        return f"error: unknown window action {action!r}"
+    win32.user32.ShowWindow(hwnd, show)
+    if action != "minimize":
+        win32.focus(hwnd)
+    past = {"minimize": "minimized", "maximize": "maximized", "restore": "restored"}[action]
+    return f'{past} "{name}"'
+
+
 def close_window(title: str = "") -> str:
     found = win32.find_window(title) if title else None
     hwnd = found[0] if found else (None if title else win32.target_window())
@@ -369,3 +378,24 @@ def wait_for_change(seconds: float, cancel=None) -> str:
 def wait(seconds: float) -> str:
     time.sleep(min(max(seconds, 0), 10))
     return f"waited {seconds}s"
+
+
+def scroll_into_view(kind: str, name: str) -> bool:
+    """Find an element in the front window even if it's scrolled out of sight, and scroll it into view."""
+    import uiautomation as auto
+
+    hwnd = win32.target_window()
+    if hwnd is None or not name:
+        return False
+    try:
+        win = auto.ControlFromHandle(hwnd)
+        for ctrl, _depth in auto.WalkControl(win, maxDepth=25):
+            if ctrl.ControlTypeName == kind and (ctrl.Name or "") == name:
+                pattern = ctrl.GetPattern(auto.PatternId.ScrollItemPattern)
+                if pattern is None:
+                    return False
+                pattern.ScrollIntoView()
+                return True
+    except Exception:
+        return False
+    return False

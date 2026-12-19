@@ -30,6 +30,7 @@ class Planner:
 
     async def run(self, task: str, mode: str = "do") -> str:
         self.agent.cancel.clear()
+        self.agent.task_text = task
         self.agent.paused.clear()
         self.agent.take_instructions()  # drop stale follow-ups
         self.agent.mode = "guide" if mode == "guide" else "do"

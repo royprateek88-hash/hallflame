@@ -106,14 +106,14 @@ def focused_description() -> tuple[str, object | None]:
     return f"{kind} \"{f.Name}\"" + (" (text field)" if editable else " (not a text field)"), f
 
 
-def capture(max_depth: int = 40) -> Snapshot:
+def capture(max_depth: int = 40, hwnd: int | None = None) -> Snapshot:
     import time
 
     import uiautomation as auto
 
     from hallflame.executor import win32
 
-    hwnd = win32.target_window()  # never hallflame's own overlay
+    hwnd = hwnd or win32.target_window()  # never hallflame's own overlay
     if hwnd is None:
         return Snapshot("(no app window)", [])
     try:

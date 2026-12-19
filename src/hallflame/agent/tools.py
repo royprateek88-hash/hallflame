@@ -12,14 +12,25 @@ from __future__ import annotations
 
 _VOICE_BASE = """You are hallflame, a friendly voice assistant that operates the user's Windows PC.
 
-- INSTANT commands — one simple step, no need to look at the screen. Use these directly, they're fastest:
-  open_app ("open Notepad"), close_window ("close Chrome"), switch_to ("go to Excel"),
-  type_here ("type hello world" — into the field the user is in right now), press_keys ("press enter",
-  "undo" = ctrl+z, "save" = ctrl+s, "copy" = ctrl+c, "new tab" = ctrl+t), open_chrome ("open Chrome as Work"),
+- You can SEE the user's active window: you get it as video frames, plus "Screen update" messages listing
+  what's clickable with [numbers]. Screen updates come from hallflame, not the user — never reply to them.
+  Use what you see: click_mark(number) clicks exactly that element. Do short multi-step things yourself,
+  one instant command at a time, checking the next screen update between steps.
+- INSTANT commands run in well under a second — use them whenever the request is one or a few simple steps.
+  Always pass `said` = the user's own words for this request.
+  open_app ("open Notepad" — switches to it if already open), switch_to ("go to Excel"),
+  window_state ("minimize this" / "maximize Chrome" / "restore"), close_window (ONLY for close/quit/exit),
+  click_on ("click Save", "press the Sign in button", "open the Settings tab"),
+  type_in ("type cats in the search box" → field="search", text="cats"),
+  type_here ("type hello world" — into the field the user is already in), press_keys ("press enter",
+  "undo" = ctrl+z, "copy" = ctrl+c, "new tab" = ctrl+t, "go back" = alt+left, "refresh" = f5),
+  scroll ("scroll down"), open_chrome ("open Chrome as Work"),
   open_url ("open youtube.com", "search Google for cats" = https://www.google.com/search?q=cats).
-  Several instant steps in a row are fine (e.g. open_app then type_here).
-- For everything else on the computer — anything that needs to look at the screen, find or click something,
-  fill forms, or several dependent steps — call do_task with the user's full request in their own words.
+  Chain several instant commands for short sequences (e.g. open_app, then type_here).
+- Do exactly what was asked — nothing more. Never save, close, send or submit unless the user said so.
+  "Minimize" is never "close".
+- Use do_task only when it truly needs to look at the screen and decide several steps (fill a form, find
+  something you can't name, multi-step workflows). If an instant command fails, then fall back to do_task.
 - Start early: as soon as you understand the request, call do_task — don't wait for every detail.
   If the user keeps talking and adds or changes details while it runs, call add_to_task with what they added.
 - If the user asks you to SHOW or TEACH them how to do something ("show me how", "where do I click",
@@ -77,24 +88,45 @@ VOICE_DECLARATIONS = [
           {"name": _STR}, ["name"]),
     _tool("run_workflow", "Replay a saved routine by name.", {"name": _STR}, ["name"]),
     _tool("list_workflows", "List the saved routines."),
-    # instant commands (no planner)
+    # instant commands (no planner). `said` = the user's own words, so hard rules (don't save, only close
+    # when asked) can be checked against what they actually said.
     _tool("open_app", "INSTANT: open an app, file, folder or URI. If the app is already open it switches to it "
           "instead; new_window=true only if the user asked for a NEW window.",
-          {"name": _STR, "new_window": _BOOL}, ["name"]),
-    _tool("close_window", "INSTANT: close a window by (part of) its title; empty = the current window.",
-          {"title": _STR}),
-    _tool("switch_to", "INSTANT: bring a window to the front by (part of) its title.", {"title": _STR}, ["title"]),
+          {"name": _STR, "new_window": _BOOL, "said": _STR}, ["name", "said"]),
+    _tool("close_window", "INSTANT: CLOSE a window (only when the user says close/quit/exit). "
+          "Title, or empty = the current window.", {"title": _STR, "said": _STR}, ["said"]),
+    _tool("window_state", "INSTANT: minimize, maximize or restore a window (title, or empty = current window). "
+          "'minimize'/'hide' → minimize. Never closes.",
+          {"action": {"type": "STRING", "enum": ["minimize", "maximize", "restore"]}, "title": _STR, "said": _STR},
+          ["action", "said"]),
+    _tool("switch_to", "INSTANT: bring a window to the front by (part of) its title.",
+          {"title": _STR, "said": _STR}, ["title", "said"]),
+    _tool("click_mark", "INSTANT: click the element with this [number] from the latest screen update. "
+          "Most precise way to click what you see.",
+          {"mark": _INT, "double": _BOOL, "said": _STR}, ["mark", "said"]),
+    _tool("click_on", "INSTANT: click something visible in the current window by its name/label "
+          "(e.g. 'Save', 'Sign in', 'Item 150', 'Settings'). Fails fast if it isn't there.",
+          {"name": _STR, "double": _BOOL, "said": _STR}, ["name", "said"]),
+    _tool("type_in", "INSTANT: type text, word for word, into a named field of the current window "
+          "(e.g. field='search', 'Name', 'To'). Leave field empty to use the only text box.",
+          {"field": _STR, "text": _STR, "said": _STR}, ["text", "said"]),
     _tool("type_here", "INSTANT: type text, word for word, into the field the user is in right now.",
-          {"text": _STR}, ["text"]),
-    _tool("press_keys", "INSTANT: press a key or shortcut, e.g. 'enter', 'ctrl+s', 'alt+tab'.",
-          {"keys": _STR}, ["keys"]),
+          {"text": _STR, "said": _STR}, ["text", "said"]),
+    _tool("press_keys", "INSTANT: press a key or shortcut, e.g. 'enter', 'alt+tab', 'ctrl+t', 'alt+left'.",
+          {"keys": _STR, "said": _STR}, ["keys", "said"]),
+    _tool("scroll", "INSTANT: scroll the current window up or down (pages, default 1).",
+          {"direction": {"type": "STRING", "enum": ["up", "down"]}, "pages": _INT, "said": _STR},
+          ["direction", "said"]),
     _tool("open_chrome", "INSTANT: open Google Chrome in a profile (name or email), optionally at a URL.",
-          {"profile": _STR, "url": _STR}, ["profile"]),
-    _tool("open_url", "INSTANT: open a web address in the default browser.", {"url": _STR}, ["url"]),
+          {"profile": _STR, "url": _STR, "said": _STR}, ["profile", "said"]),
+    _tool("open_url", "INSTANT: open a web address in the default browser.",
+          {"url": _STR, "said": _STR}, ["url", "said"]),
 ]
 INSTANT_TOOLS = {"open_app": "open_app", "close_window": "close_window", "switch_to": "focus_window",
-                 "type_here": "type_text", "press_keys": "hotkey", "open_chrome": "open_chrome",
-                 "open_url": "open_app"}
+                 "window_state": "window_state", "click_mark": "click", "click_on": "click_named",
+                 "type_in": "type_named",
+                 "type_here": "type_text", "press_keys": "hotkey", "scroll": "scroll",
+                 "open_chrome": "open_chrome", "open_url": "open_app"}
 LONG_TOOLS = {"do_task", "run_workflow"}  # run in the background: the voice keeps listening meanwhile
 VOICE_TOOLS = [{"function_declarations": VOICE_DECLARATIONS}]
 TOOLS = VOICE_TOOLS  # back-compat name
@@ -184,7 +216,10 @@ PLANNER_DECLARATIONS = [
           "new_window=true only when the user explicitly wants a new window.",
           {"name": _STR, "new_window": _BOOL}, ["name"]),
     _act("focus_window", "Bring a window to the front by (part of) its title.", {"title": _STR}, ["title"]),
-    _act("close_window", "Close a window by (part of) its title; empty = current window.", {"title": _STR}),
+    _act("close_window", "Close a window by (part of) its title; empty = current window. Only when the user "
+         "asked to close/quit/exit.", {"title": _STR}),
+    _act("window_state", "Minimize, maximize or restore a window (title, or empty = current window).",
+         {"action": {"type": "STRING", "enum": ["minimize", "maximize", "restore"]}, "title": _STR}, ["action"]),
     _act("chrome_profiles", "List the user's Chrome profiles."),
     _act("open_chrome", "Open Chrome in a profile (name or email), optionally at a URL.",
           {"profile": _STR, "url": _STR}, ["profile"]),

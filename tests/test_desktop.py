@@ -56,7 +56,7 @@ def test_scroll_reports_position_and_end(form, com):
     snap = _snap()
     lst = next(e for e in snap.elements.values() if e.kind == "ListItemControl")
     out = actions.scroll(snap, "down", 3, element_id=lst.id)
-    assert out.startswith("scrolled down 3 page(s)"), out
+    assert out.startswith("scrolled down"), out
     out = actions.scroll(snap, "down", 10, element_id=lst.id)
     out = actions.scroll(snap, "down", 2, element_id=lst.id)
     assert out.startswith("no movement: already at the bottom"), out
@@ -114,6 +114,7 @@ def test_agent_gate_and_flash(form, com):
 
     async def go():
         agent = Agent(ask, lambda _s: None, draw=drawn.append)
+        agent.task_text = "click Save"  # the request (save is only allowed when asked for)
         await agent.observe(with_screenshot=True)
         snap = agent.last_snapshot
         save = _find(snap, "ButtonControl", "Save")

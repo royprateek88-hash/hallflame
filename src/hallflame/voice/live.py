@@ -22,6 +22,7 @@ from hallflame.agent.assistant import Assistant
 from hallflame.agent.tools import LONG_TOOLS, VOICE_DECLARATIONS, system_prompt
 from hallflame.config import Settings
 from hallflame.voice.echo import EchoGuard, Player
+from hallflame.voice.screenfeed import ScreenFeed
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +50,10 @@ class LiveVoice:
                               on_barge_in=self._barge_in)
         self.muted = False
         self.non_blocking = True
+        # Skydive-style: the voice model watches the active window and can act on it directly
+        self.feed = ScreenFeed(assistant.agent, settings.screen_feed)
+        assistant.on_action = self.feed.poke
+        assistant.shown = lambda: self.feed.shown
         self._on_caption = on_caption          # text for the bar's second line
         self._on_level = on_level              # mic loudness 0..1 (animates the flame)
         self._on_voice_state = on_voice_state  # "listening" | "speaking"
@@ -136,7 +141,7 @@ class LiveVoice:
 
     async def _run_session(self, session) -> None:
         tasks = [asyncio.create_task(c) for c in (self._send_mic(session), self._typed(session),
-                                                  self._receive(session))]
+                                                  self._receive(session), self.feed.run(session))]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for t in done:
@@ -172,6 +177,7 @@ class LiveVoice:
     async def _typed(self, session) -> None:
         while True:
             text = await self._text_queue.get()
+            self.assistant.user_words = text
             await session.send_client_content(
                 turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
 
@@ -201,6 +207,7 @@ class LiveVoice:
             self.player.flush()
         if sc and sc.input_transcription and sc.input_transcription.text:
             self._heard += sc.input_transcription.text
+            self.assistant.user_words = self._heard.strip()
             self._on_caption(f'You: "{self._heard.strip()}"')
         if sc and sc.output_transcription and sc.output_transcription.text:
             self._heard = ""

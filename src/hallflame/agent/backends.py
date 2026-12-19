@@ -70,7 +70,7 @@ def json_schema(gemini_schema: dict) -> dict:
 # ---------------------------------------------------------------- Gemini
 
 class GeminiBackend:
-    def __init__(self, api_key: str, model: str, fallbacks: tuple[str, ...] = ()):
+    def __init__(self, api_key: str, model: str, fallbacks: tuple[str, ...] = (), thinking: str = "low"):
         from google import genai
         from google.genai import types
 
@@ -87,6 +87,9 @@ class GeminiBackend:
             tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode="ANY")),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             temperature=0.2,
+            # "low" thinking made gemini-3.5-flash-lite plan whole sequences in one reply (~1.2 s) instead of
+            # one action per reply — fewer round trips is the biggest speed win.
+            thinking_config=types.ThinkingConfig(thinking_level=thinking) if thinking else None,
         )
 
     def _contents(self, history: list[Turn]):
@@ -249,6 +252,7 @@ class OpenAIBackend:
 
 GROQ_URL = "https://api.groq.com/openai/v1"
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 
 class ChainBackend:
@@ -306,7 +310,8 @@ def _fresh(history: list[Turn]) -> list[Turn]:
 
 
 def make_backend(settings) -> Backend:
-    gemini = GeminiBackend(settings.api_key, settings.planner_model, settings.planner_fallbacks)
+    gemini = GeminiBackend(settings.api_key, settings.planner_model, settings.planner_fallbacks,
+                           settings.planner_thinking)
     provider = settings.planner_provider
     if provider == "claude":
         return ClaudeBackend(settings.claude_model, settings.anthropic_api_key or None)
@@ -317,11 +322,14 @@ def make_backend(settings) -> Backend:
     if settings.nvidia_api_key:
         extras["nvidia"] = OpenAIBackend(settings.nvidia_model, settings.nvidia_api_key, NVIDIA_URL, "nvidia",
                                          vision=settings.nvidia_vision)
+    if settings.openrouter_api_key:  # free models are shared and often busy: a last resort
+        extras["openrouter"] = OpenAIBackend(settings.openrouter_model, settings.openrouter_api_key,
+                                             OPENROUTER_URL, "openrouter")
     if settings.groq_api_key:
         # Groq's free plan is very fast but tiny (100 requests/day, 8,000 tokens/minute ≈ 1-2 planner steps a
         # minute), so it goes last unless chosen explicitly.
         extras["groq"] = OpenAIBackend(settings.groq_model, settings.groq_api_key, GROQ_URL, "groq")
-    if provider in ("groq", "nvidia"):
+    if provider in ("groq", "nvidia", "openrouter"):
         if provider not in extras:
             raise SystemExit(f"HALLFLAME_PLANNER={provider} needs {provider.upper()}_API_KEY in .env")
         first = extras.pop(provider)

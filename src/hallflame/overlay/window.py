@@ -11,17 +11,19 @@ import math
 import time
 from typing import Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QFontDatabase, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QVBoxLayout, QWidget)
 
-BG = QColor(17, 17, 21, 238)
-BORDER = QColor(255, 255, 255, 22)
+BG = QColor(252, 252, 253, 245)          # light mode: near-white
+GLASS_RADIUS = 8.0  # matches Windows 11's rounded window corners
+GLASS_FALLBACK = QColor(250, 250, 252, 150)  # see-through light glass when Windows blur isn't available
+BORDER = QColor(0, 0, 0, 28)
 AMBER = QColor(255, 176, 32)
 FLAME = QColor(255, 112, 24)
-TEXT = "#f4f4f5"
-MUTED = "#a1a1aa"
+TEXT = "#18181b"
+MUTED = "#52525b"
 OK = "#4ade80"
 BAD = "#f87171"
 
@@ -42,66 +44,62 @@ FALLBACK = {"mic": "🎤", "mic_off": "🔇", "keyboard": "⌨", "stop": "■", 
 class FlameOrb(QWidget):
     """Animated state indicator."""
 
+    # per state: (flame scale, brightness)
+    TARGETS = {"idle": (1.0, 0.85), "listening": (1.05, 0.95), "speaking": (1.12, 1.0),
+               "working": (1.02, 0.95), "approval": (1.02, 1.0)}
+
     def __init__(self, size: int = 40):
         super().__init__()
         self.setFixedSize(size, size)
         self.state = "idle"
         self.level = 0.0  # mic level 0..1
+        self._scale, self._bright, self._ring = 1.0, 0.85, 0.0  # eased current values
         self._t0 = time.monotonic()
-        self._timer = QTimer(self, interval=33, timeout=self.update)
+        self._last = self._t0
+        self._timer = QTimer(self, interval=16, timeout=self.update)  # 60 fps
         self._timer.start()
 
     def set_level(self, level: float) -> None:
         # smooth: rise fast, fall slowly
-        self.level = max(level, self.level * 0.85)
+        self.level = max(min(1.0, level), self.level * 0.85)
 
     def paintEvent(self, _e) -> None:  # noqa: N802
-        t = time.monotonic() - self._t0
+        from hallflame.overlay.flame import paint_flame
+
+        now = time.monotonic()
+        t, dt = now - self._t0, min(0.1, now - self._last)
+        self._last = now
+        scale, bright = self.TARGETS.get(self.state, self.TARGETS["idle"])
+        if self.state == "idle":
+            scale += 0.02 * math.sin(t * 1.6)  # slow breathing
+        elif self.state == "listening":
+            scale += 0.12 * min(1.0, self.level * 3)  # grows with your voice
+        elif self.state == "speaking":
+            scale += 0.05 * math.sin(t * 9) * math.sin(t * 3.1)
+        # ease toward the target instead of jumping between states
+        k = 1 - math.exp(-dt * 10)
+        self._scale += (scale - self._scale) * k
+        self._bright += (bright - self._bright) * k
+        ring_target = 1.0 if self.state in ("working", "approval") else 0.0
+        self._ring += (ring_target - self._ring) * (1 - math.exp(-dt * 8))
+
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        c = QPointF(self.width() / 2, self.height() / 2)
-        r_max = self.width() / 2 - 3
-
-        if self.state == "idle":
-            scale, bright = 0.55 + 0.04 * math.sin(t * 1.6), 0.45
-        elif self.state == "listening":
-            scale, bright = 0.62 + 0.33 * min(1.0, self.level * 3), 0.9
-        elif self.state == "speaking":
-            scale, bright = 0.78 + 0.08 * math.sin(t * 11) * math.sin(t * 3.7), 1.0
-        else:  # working / approval
-            scale, bright = 0.62 + 0.03 * math.sin(t * 4), 0.85
-        r = r_max * scale
-
-        glow = QRadialGradient(c, r * 1.5)
-        glow.setColorAt(0.0, QColor(255, 150, 40, int(120 * bright)))
-        glow.setColorAt(1.0, QColor(255, 90, 20, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(glow)
-        p.drawEllipse(c, r * 1.5, r * 1.5)
-
-        core = QRadialGradient(QPointF(c.x(), c.y() + r * 0.35), r * 1.1)
-        core.setColorAt(0.0, QColor(255, 236, 160, int(255 * bright)))
-        core.setColorAt(0.45, QColor(255, 140, 30, int(255 * bright)))
-        core.setColorAt(1.0, QColor(220, 60, 20, int(235 * bright)))
-        p.setBrush(core)
-        flame = QPainterPath()
-        # teardrop flame: round bottom, flickering tip
-        tip_sway = math.sin(t * 5.3) * r * 0.12
-        flame.moveTo(c.x() + tip_sway, c.y() - r * 1.15)
-        flame.cubicTo(c.x() + r * 0.95, c.y() - r * 0.2, c.x() + r, c.y() + r * 0.9, c.x(), c.y() + r)
-        flame.cubicTo(c.x() - r, c.y() + r * 0.9, c.x() - r * 0.95, c.y() - r * 0.2, c.x() + tip_sway,
-                      c.y() - r * 1.15)
-        p.drawPath(flame)
-
-        if self.state in ("working", "approval"):
-            pen = QPen(AMBER if self.state == "approval" else FLAME, 2.5, Qt.SolidLine, Qt.RoundCap)
-            p.setPen(pen)
+        inset = 3
+        paint_flame(p, QRectF(inset, inset, self.width() - 2 * inset, self.height() - 2 * inset),
+                    t=t, intensity=self._bright, scale=self._scale)
+        if self._ring > 0.02:
+            color = QColor(AMBER if self.state == "approval" else FLAME)
+            color.setAlphaF(self._ring)
+            p.setPen(QPen(color, 2.2, Qt.SolidLine, Qt.RoundCap))
             p.setBrush(Qt.NoBrush)
-            rect = QRectF(3, 3, self.width() - 6, self.height() - 6)
-            if self.state == "working":
-                p.drawArc(rect, int(-t * 360 * 16) % (360 * 16), 100 * 16)
-            else:
+            rect = QRectF(2, 2, self.width() - 4, self.height() - 4)
+            if self.state == "approval":
                 p.drawEllipse(rect)
+            else:
+                # a comet-like arc that speeds up and slows down as it goes round
+                angle = (t * 300 + 40 * math.sin(t * 2.2)) % 360
+                p.drawArc(rect, int(-angle * 16), int(110 * 16))
         p.end()
 
 
@@ -142,7 +140,7 @@ class IconButton(QPushButton):
         self.setToolTip(tip)
         self.setFixedSize(32, 32)
         self.setCursor(Qt.PointingHandCursor)
-        bg, hover, fg = ("#3b1d1d", "#5b2323", BAD) if danger else ("transparent", "#2a2a31", TEXT)
+        bg, hover, fg = ("#fee2e2", "#fecaca", "#dc2626") if danger else ("transparent", "#ececf0", TEXT)
         font = f"font-family: '{self._icon_font}'; font-size: 14px;" if self._icon_font else "font-size: 14px;"
         self.setStyleSheet(f"QPushButton {{ background: {bg}; color: {fg}; border: none; border-radius: 16px;"
                            f" {font} }} QPushButton:hover {{ background: {hover}; }}"
@@ -154,7 +152,7 @@ class IconButton(QPushButton):
 
 
 class Overlay(QWidget):
-    """A small floating flame at the bottom of the screen.
+    """A small floating flame at the top-center of the screen (drag it anywhere).
 
     No running commentary: it only shows text when you need to read something — an approval, a
     question, an error — and that fades away. Hover to reveal mute / type / stop. Drag to move,
@@ -187,9 +185,16 @@ class Overlay(QWidget):
         self._approval = False
         self._busy = False
         self._hover = False
-        self._anchored = True  # stays at bottom-center until the user drags it
+        self._anchored = True  # stays at top-center until the user drags it
+        self._glass = False       # Windows acrylic blur active?
+        self._glass_tried = False
+        self._shown_once = False
+        self._size_anim = QVariantAnimation(self, duration=200, easingCurve=QEasingCurve.OutCubic)
+        self._size_anim.valueChanged.connect(self._apply_size)
+        self._fade_in = QPropertyAnimation(self, b"windowOpacity", self, duration=260,
+                                           easingCurve=QEasingCurve.OutCubic, startValue=0.0, endValue=1.0)
 
-        self.orb = FlameOrb(34)
+        self.orb = FlameOrb(38)
         self.orb.setCursor(Qt.PointingHandCursor)
         self.orb.setToolTip("hallflame — click to stop talking, drag to move, right-click to quit")
 
@@ -210,7 +215,7 @@ class Overlay(QWidget):
 
         self.allow = QPushButton("Allow")
         self.deny = QPushButton("Deny")
-        for b, bg in ((self.allow, "#16a34a"), (self.deny, "#3f3f46")):
+        for b, bg in ((self.allow, "#16a34a"), (self.deny, "#71717a")):
             b.setCursor(Qt.PointingHandCursor)
             b.setStyleSheet(f"QPushButton {{ background: {bg}; color: white; border: none; border-radius: 13px;"
                             " padding: 5px 12px; font: 600 12px 'Segoe UI'; }")
@@ -228,7 +233,7 @@ class Overlay(QWidget):
 
         self.input = QLineEdit(placeholderText="Tell hallflame what to do…")
         self.input.setFixedWidth(320)
-        self.input.setStyleSheet(f"QLineEdit {{ background: #26262c; color: {TEXT}; border: 1px solid #3f3f46;"
+        self.input.setStyleSheet(f"QLineEdit {{ background: #ffffff; color: {TEXT}; border: 1px solid #d4d4d8;"
                                  " border-radius: 12px; padding: 7px 12px; font: 13px 'Segoe UI'; }"
                                  " QLineEdit:focus { border-color: #ff7a1a; }")
         self.input.returnPressed.connect(lambda: self._submit(on_text))
@@ -304,19 +309,73 @@ class Overlay(QWidget):
     def _layout_controls(self) -> None:
         """Compact by default: just the flame. Controls appear on hover, while working, or when muted."""
         show = self._hover or self.input.isVisible() or self._approval
-        self.mic.setVisible(show or self.mic.isChecked())
-        self.kbd.setVisible(show)
-        self.stop.setVisible(self._busy)
+        self._fade(self.mic, show or self.mic.isChecked())
+        self._fade(self.kbd, show)
+        self._fade(self.stop, self._busy)
         self.text.setFixedWidth(0 if self.text.isHidden() else 260)
         self.layout().activate()
-        self.setFixedSize(self.sizeHint())  # adjustSize() would keep Qt's minimum top-level width
+        target = self.sizeHint()  # (adjustSize() would keep Qt's minimum top-level width)
+        if not self.isVisible() or self.size() == target:
+            self._apply_size(target)
+            return
+        # glide to the new size instead of jumping
+        self._size_anim.stop()
+        self._size_anim.setStartValue(self.size())
+        self._size_anim.setEndValue(target)
+        self._size_anim.start()
+
+    def _apply_size(self, size) -> None:
+        self.setFixedSize(size)
         self._reanchor()
+        self._update_region()
+
+    def _update_region(self) -> None:
+        """(Window shape comes from Windows 11's rounded corners; clipping regions don't work on
+        translucent windows, so nothing to do per resize.)"""
+
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        if not self._glass_tried:
+            self._glass_tried = True
+            from hallflame.overlay.glass import enable_acrylic, round_corners
+
+            self._glass = enable_acrylic(int(self.winId())) and round_corners(int(self.winId()))
+            if not self._glass:  # couldn't get both blur and rounded corners: plain see-through instead
+                enable_acrylic_off(int(self.winId()))
+        self._update_region()
+        if not self._shown_once:  # fade in the first time
+            self._shown_once = True
+            self.setWindowOpacity(0.0)
+            self._fade_in.start()
+
+    def _fade(self, widget, show: bool) -> None:
+        """Show a control with a short fade (hiding is instant — the pill shrinks smoothly anyway)."""
+        if not show:
+            widget.setVisible(False)
+            return
+        if not widget.isHidden():
+            return
+        from PySide6.QtCore import QPropertyAnimation
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+
+        effect = QGraphicsOpacityEffect(widget)
+        effect.setOpacity(0.0)
+        widget.setGraphicsEffect(effect)
+        widget.setVisible(True)
+        anim = QPropertyAnimation(effect, b"opacity", widget)
+        anim.setDuration(160)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.finished.connect(lambda: widget.setGraphicsEffect(None))
+        anim.start()
+        widget._fade_anim = anim  # keep a reference while it runs
 
     def _reanchor(self) -> None:
         if not self._anchored:
             return
         screen = QApplication.primaryScreen().availableGeometry()
-        self.move(screen.center().x() - self.width() // 2, screen.bottom() - self.height() - 14)
+        self.move(screen.center().x() - self.width() // 2, screen.top() + 12)  # top-center, like Skydive
 
     def _toggle_input(self) -> None:
         show = not self.input.isVisible()
@@ -339,10 +398,19 @@ class Overlay(QWidget):
     def paintEvent(self, _e) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        p.setPen(QPen(AMBER if self._approval else BORDER, 1.5 if self._approval else 1))
-        p.setBrush(BG)
-        radius = min(24.0, rect.height() / 2)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = GLASS_RADIUS if self._glass else min(24.0, rect.height() / 2)
+        if self._glass:
+            # frosted glass: Windows blurs what's behind; we add a soft sheen and a bright hairline edge
+            sheen = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            sheen.setColorAt(0.0, QColor(255, 255, 255, 70))
+            sheen.setColorAt(0.55, QColor(255, 255, 255, 28))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 14))
+            p.setBrush(sheen)
+            p.setPen(QPen(AMBER if self._approval else QColor(255, 255, 255, 200), 1.5 if self._approval else 1))
+        else:
+            p.setPen(QPen(AMBER if self._approval else BORDER, 1.5 if self._approval else 1))
+            p.setBrush(GLASS_FALLBACK)
         p.drawRoundedRect(rect, radius, radius)
         p.end()
 
@@ -358,12 +426,12 @@ class Overlay(QWidget):
         from PySide6.QtWidgets import QMenu
 
         menu = QMenu(self)
-        menu.setStyleSheet(f"QMenu {{ background: #1c1c21; color: {TEXT}; border: 1px solid #2f2f36;"
+        menu.setStyleSheet(f"QMenu {{ background: #ffffff; color: {TEXT}; border: 1px solid #e4e4e7;"
                            " border-radius: 8px; padding: 4px; font: 12px 'Segoe UI'; }"
                            " QMenu::item { padding: 6px 18px; border-radius: 6px; }"
-                           " QMenu::item:selected { background: #2a2a31; }")
+                           " QMenu::item:selected { background: #f4f4f5; }")
         menu.addAction("Type a command", self._toggle_input)
-        menu.addAction("Move back to the bottom", lambda: (setattr(self, "_anchored", True), self._reanchor()))
+        menu.addAction("Move back to the top", lambda: (setattr(self, "_anchored", True), self._reanchor()))
         menu.addSeparator()
         menu.addAction("Quit hallflame", self._on_quit)
         menu.exec(e.globalPos())
@@ -395,3 +463,18 @@ class Overlay(QWidget):
 
 def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def enable_acrylic_off(hwnd: int) -> None:
+    """Turn the blur back off (used when rounded corners aren't available, e.g. Windows 10)."""
+    import ctypes
+
+    from hallflame.overlay.glass import WCA_ACCENT_POLICY, _AccentPolicy, _WinCompAttrData
+
+    try:
+        accent = _AccentPolicy(0, 0, 0, 0)
+        data = _WinCompAttrData(WCA_ACCENT_POLICY, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p),
+                                ctypes.sizeof(accent))
+        ctypes.WinDLL("user32").SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
+    except (OSError, AttributeError):
+        pass

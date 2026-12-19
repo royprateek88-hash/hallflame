@@ -33,7 +33,8 @@ def test_tool_names_unique_and_dispatchable():
     assert len(names) == len(set(names))
     assert {d["name"] for d in VOICE_DECLARATIONS} == {
         "do_task", "add_to_task", "stop_task", "save_workflow", "run_workflow", "list_workflows",
-        "open_app", "close_window", "switch_to", "type_here", "press_keys", "open_chrome", "open_url"}
+        "open_app", "close_window", "window_state", "switch_to", "click_mark", "click_on", "type_in", "type_here",
+        "press_keys", "scroll", "open_chrome", "open_url"}
     src = inspect.getsource(core._dispatch)
     for n in names:
         if n not in ("done", "ask_user") and n not in core.GUIDE_TOOLS:
@@ -117,6 +118,20 @@ def test_takeover_only_real_moves_during_task():
     w.handle_move(60, 60, False)
     assert fired == ["you moved the mouse"]
 
+
+def test_user_mouse_pauses_then_resumes():
+    from hallflame.safety.takeover import TakeoverWatcher
+
+    events = []
+    w = TakeoverWatcher(events.append, lambda: True, lambda: False,
+                        on_pause=lambda: events.append("pause"), on_resume=lambda: events.append("resume"))
+    w.handle_move(0, 0, False)
+    w.handle_move(80, 80, False)
+    assert events == ["pause"]
+    w.check_resume(now=w._last_user_move + 0.5)
+    assert events == ["pause"], "still moving / just stopped: stay paused"
+    w.check_resume(now=w._last_user_move + 2.0)
+    assert events == ["pause", "resume"]
 
 def test_stuck_fingerprint_and_history_trim():
     from hallflame.agent.backends import Turn

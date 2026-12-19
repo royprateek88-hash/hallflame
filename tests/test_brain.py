@@ -49,6 +49,9 @@ class FakeAgent:
     def clear_drawings(self):
         self.drawn = []
 
+    async def _run(self, fn, *args):  # never touch the real desktop from unit tests
+        return False
+
     def blocked(self):
         if self.cancel.is_set():
             return "cancelled: stop"
@@ -303,8 +306,6 @@ def test_assistant_tools(tmp_path):
 
         await assistant.handle("do_task", {"task": "save the file"}, rep("do"))
         assert "do" not in replies, "do_task answers when the task finishes, not immediately"
-        await assistant.handle("do_task", {"task": "another"}, rep("busy"))
-        assert replies["busy"][0].startswith("busy")
         await assistant.handle("add_to_task", {"text": "quickly"}, rep("add"))
         assert replies["add"] == ["added to the running task"]
         gate.set()
@@ -603,3 +604,191 @@ def test_open_app_switches_to_running_window(monkeypatch):
     actions.open_app("ms-settings:display")
     assert len(launched) == 3, "new_window, URLs and URIs always launch"
     assert actions.find_running("excel") is None
+
+
+def test_new_request_replaces_running_task(tmp_path):
+    from hallflame.agent.assistant import Assistant
+    from hallflame.agent.planner import Planner
+
+    async def go():
+        agent = FakeAgent()
+        gate = asyncio.Event()
+
+        class SlowBackend(ScriptedBackend):
+            async def next_actions(self, history):
+                if len(self.seen) == 0:
+                    await gate.wait()  # first task hangs until cancelled
+                return await super().next_actions(history)
+
+        backend = SlowBackend([("click", {"element_id": 1}), ("done", {"summary": "second", "success": True})])
+        assistant = Assistant(agent, Planner(agent, backend), Store(tmp_path))
+        replies = {}
+
+        def rep(k):
+            async def r(t):
+                replies.setdefault(k, []).append(t)
+            return r
+
+        await assistant.handle("do_task", {"task": "first"}, rep("first"))
+        await asyncio.sleep(0)
+
+        async def release():  # the cancel takes effect when the model call returns
+            await asyncio.sleep(0.05)
+            gate.set()
+        asyncio.create_task(release())
+        await assistant.handle("do_task", {"task": "second"}, rep("second"))
+        await assistant._task
+        assert replies["first"][0].startswith("cancelled"), replies
+        assert replies["second"] == ["done: second"], "the newest request runs instead of queueing"
+    run(go())
+
+
+def test_intent_rules_block_unrequested_save_and_close():
+    from hallflame.safety.intent import blocked
+
+    assert blocked("type hello in notepad", "hotkey", {"keys": "ctrl+s"})
+    assert blocked("type hello, don't save it", "hotkey", {"keys": "ctrl+s"}).startswith("blocked: the user said NOT")
+    assert blocked("type hello and save it", "hotkey", {"keys": "ctrl+s"}) is None
+    assert blocked("type hello", "click", {}, "Save")
+    assert blocked("type hello", "click", {}, "Don't save") is None, "declining a save prompt is fine"
+    assert blocked("minimize notepad", "close_window", {})
+    assert blocked("minimize notepad", "hotkey", {"keys": "alt+f4"})
+    assert blocked("close notepad", "close_window", {}) is None
+    assert blocked("quit chrome", "hotkey", {"keys": "alt+f4"}) is None
+    assert blocked("open settings", "click", {}, "Settings") is None
+
+
+def test_agent_enforces_intent_rules():
+    from hallflame.agent.core import Agent
+
+    async def ask(_r):
+        return True
+    agent = Agent(ask, lambda _s: None)
+    agent.task_text = "type hello world, do not save"
+    assert run(agent.call("hotkey", {"keys": "ctrl+s"})).startswith("blocked")
+    agent.task_text = "minimize this"
+    assert run(agent.call("close_window", {"title": ""})).startswith("blocked")
+
+
+def test_find_named_prefers_the_right_control():
+    from hallflame.agent.core import find_named
+
+    snap = Snapshot("App", [
+        Element(1, "TextControl", "Save your work", (0, 0, 1, 1), None),
+        Element(2, "ButtonControl", "Save", (0, 0, 1, 1), None),
+        Element(3, "ButtonControl", "Save as…", (0, 0, 1, 1), None),
+        Element(4, "EditControl", "Search mail", (0, 0, 1, 1), None),
+        Element(5, "ListItemControl", "Item 150", (0, 0, 1, 1), None),
+    ])
+    assert find_named(snap, "save").id == 2
+    assert find_named(snap, "the Save button").id == 2
+    assert find_named(snap, "item 150").id == 5
+    assert find_named(snap, "search box", text_field=True).id == 4
+    assert find_named(snap, "", text_field=True).id == 4, "the only text box"
+    assert find_named(snap, "delete") is None
+
+
+def test_screen_feed_sends_changes_only():
+    from hallflame.agent.core import Observation
+    from hallflame.voice import screenfeed
+    from hallflame.voice.screenfeed import ScreenFeed, element_digest
+
+    snap = Snapshot("Notepad", [Element(1, "DocumentControl", "Text editor", (0, 0, 1, 1), None),
+                                Element(2, "ButtonControl", "", (0, 0, 1, 1), None)])
+    assert element_digest(snap).splitlines() == ["Window: Notepad", "Keyboard focus: unknown",
+                                                 '[1] Document "Text editor"'], "unnamed items are left out"
+
+    import io
+
+    from PIL import Image
+
+    def jpeg(color):
+        b = io.BytesIO()
+        Image.new("RGB", (64, 36), color).save(b, "JPEG")
+        return b.getvalue()
+
+    frames = [jpeg((255, 255, 255)), jpeg((255, 255, 255)), jpeg((0, 0, 0))]
+
+    class Agent:
+        task_running = False
+        last_snapshot = snap
+
+        async def observe(self, with_screenshot=True):
+            return Observation("x", frames.pop(0) if frames else jpeg((0, 0, 0)))
+
+    class Session:
+        def __init__(self):
+            self.video, self.text = 0, 0
+
+        async def send_realtime_input(self, video):
+            self.video += 1
+
+        async def send_client_content(self, turns, turn_complete):
+            assert turn_complete is False, "screen updates must not make the model reply"
+            self.text += 1
+
+    async def go():
+        screenfeed.INTERVAL = 0.01
+        feed, s = ScreenFeed(Agent()), Session()
+        task = asyncio.create_task(feed.run(s))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        return s
+    s = run(go())
+    assert s.video == 2, "identical frames are sent once; a changed frame is sent again"
+    assert s.text == 1, "the element list is sent only when it changes"
+
+
+def test_agent_waits_while_paused():
+    from hallflame.agent.core import Agent
+
+    async def go():
+        agent = Agent(lambda _r: None, lambda _s: None)
+        agent.paused.set()
+        call = asyncio.create_task(agent.call("wait", {"seconds": 0}))
+        await asyncio.sleep(0.3)
+        assert not call.done(), "paused: the action waits instead of running"
+        agent.paused.clear()
+        return await asyncio.wait_for(call, 3)
+    assert run(go()).startswith("waited")
+
+
+def test_click_mark_refuses_stale_numbers(tmp_path):
+    from hallflame.agent.assistant import Assistant
+    from hallflame.agent.planner import Planner
+
+    shown = Snapshot("Form", [Element(10, "ButtonControl", "Save", (0, 0, 10, 10), None)], hwnd=1)
+    current = {"snap": shown}
+
+    agent = FakeAgent()
+
+    async def observe(with_screenshot=None, step=1, hint=""):
+        agent._snapshot = current["snap"]
+    agent.observe = observe
+    assistant = Assistant(agent, Planner(agent, ScriptedBackend([])), Store(tmp_path))
+    assistant.shown = lambda: shown
+
+    # same window, element moved to a new id → clicks the right one
+    current["snap"] = Snapshot("Form", [Element(3, "EditControl", "Name", (0, 0, 5, 5), None),
+                                        Element(4, "ButtonControl", "Save", (0, 0, 10, 10), None)], hwnd=1)
+    assert run(assistant._resolve_mark(10)) == 4
+    # another window came to the front → refuses (this is how a wrong click happened once)
+    current["snap"] = Snapshot("Chrome", [Element(10, "ButtonControl", "AI Mode", (0, 0, 10, 10), None)], hwnd=2)
+    out = run(assistant._resolve_mark(10))
+    assert isinstance(out, str) and "Nothing was clicked" in out
+    # element gone → refuses
+    current["snap"] = Snapshot("Form", [Element(10, "ButtonControl", "Cancel", (0, 0, 10, 10), None)], hwnd=1)
+    assert "isn't on the screen anymore" in run(assistant._resolve_mark(10))
+    assert "no [99]" in run(assistant._resolve_mark(99))
+
+
+def test_dictated_text_stays_exact():
+    from hallflame.agent.exact import exact_in_task, exact_text
+
+    said = 'Type "Hello {world} (a+b)^2 नमस्ते" into the Name box'
+    assert exact_text("Hello {world} (H+b)^2 नमस्ते", said) == "Hello {world} (a+b)^2 नमस्ते", "miscopy fixed"
+    assert exact_text("Hello {world} (a+b)^2 नमस्ते", said) == "Hello {world} (a+b)^2 नमस्ते"
+    assert exact_text("something else entirely", said) == "something else entirely", "not a copy: keep it"
+    assert exact_text("hello wrld", "type hello world in the search box") == "hello world"
+    assert exact_in_task('type "Hello {world} (H+b)^2 नमस्ते" in Name', said) == \
+        'type "Hello {world} (a+b)^2 नमस्ते" in Name'

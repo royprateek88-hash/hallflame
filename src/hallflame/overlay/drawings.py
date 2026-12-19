@@ -21,7 +21,7 @@ from hallflame.overlay.shapes import Shape  # noqa: F401  (re-exported)
 
 FLAME = QColor(255, 122, 26)       # hallflame orange
 FLAME_FILL = QColor(255, 122, 26, 40)
-LABEL_BG = QColor(24, 24, 28, 235)
+LABEL_BG = QColor(255, 255, 255, 245)  # light mode labels
 RIPPLE_SECONDS = 0.45
 GLOW_WIDTH = 7
 
@@ -172,5 +172,5 @@ class DrawLayer(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(LABEL_BG)
         p.drawRoundedRect(rect, 8, 8)
-        p.setPen(QColor(255, 255, 255))
+        p.setPen(QColor(24, 24, 27))
         p.drawText(rect.adjusted(10, 6, -10, -6), Qt.TextWordWrap, text)

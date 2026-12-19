@@ -10,13 +10,44 @@ import threading
 from hallflame.config import Settings
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
-    for noisy in ("httpx", "google_genai", "google_genai.models", "comtypes"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
-    settings = Settings.load()
+def _setup_logging() -> None:
+    from logging.handlers import RotatingFileHandler
 
+    from hallflame.config import app_dir
+
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:  # the windowed .exe has no console
+        handlers.append(logging.StreamHandler())
+    log_dir = app_dir() / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handlers.append(RotatingFileHandler(log_dir / "hallflame.log", maxBytes=2_000_000, backupCount=3,
+                                        encoding="utf-8"))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s", handlers=handlers)
+    for noisy in ("httpx", "google_genai", "google_genai.models", "comtypes", "websockets"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def main() -> None:
+    _setup_logging()
     from PySide6.QtWidgets import QApplication
+
+    from hallflame.config import MissingKey, save_user_setting
+    from hallflame.overlay.setup import app_icon, ask_for_key
+    from hallflame.perception.screen import make_dpi_aware
+
+    make_dpi_aware()
+    app = QApplication(sys.argv)
+    app.setApplicationName("hallflame")
+    app.setWindowIcon(app_icon())
+    app.setQuitOnLastWindowClosed(False)
+    try:
+        settings = Settings.load()
+    except MissingKey:
+        key = ask_for_key()  # first run: ask once, remember in %APPDATA%\hallflame\.env
+        if not key:
+            sys.exit(0)
+        logging.info("saved Gemini key to %s", save_user_setting("GEMINI_API_KEY", key))
+        settings = Settings.load()
 
     from hallflame.agent.assistant import Assistant
     from hallflame.agent.backends import make_backend
@@ -25,12 +56,9 @@ def main() -> None:
     from hallflame.agent.workflows import Recorder, Store
     from hallflame.overlay.drawings import DrawLayer
     from hallflame.overlay.window import Overlay
-    from hallflame.perception.screen import make_dpi_aware
     from hallflame.safety.takeover import TakeoverWatcher
     from hallflame.voice.live import LiveVoice
 
-    make_dpi_aware()
-    app = QApplication(sys.argv)
     loop = asyncio.new_event_loop()
     pending: dict[str, asyncio.Future] = {}
 
@@ -96,10 +124,24 @@ def main() -> None:
                       on_hush=voice.hush)
     overlay.set_decision_handler(decide)
     overlay.show()
+    if settings.start_muted:
+        overlay.mic.setChecked(True)  # emits toggled → voice.muted = True
+
+    def pause() -> None:  # you grabbed the mouse: hold on until you let go
+        agent.paused.set()
+        status("Paused — you have the mouse")
+
+    def unpause() -> None:
+        agent.paused.clear()
+
+    def toggle_mic() -> None:  # Ctrl+Alt+Space
+        overlay.mic.toggled.emit(not voice.muted)
+        overlay.mic.setChecked(voice.muted)
 
     watcher = TakeoverWatcher(on_takeover=takeover, is_task_running=lambda: agent.task_running,
                               is_agent_busy=agent.agent_busy,
-                              on_esc=lambda: voice.player.playing and voice.hush())
+                              on_esc=lambda: voice.player.playing and voice.hush(),
+                              on_pause=pause, on_resume=unpause, on_hotkey=toggle_mic)
     watcher.start()
 
     def run_loop() -> None:
