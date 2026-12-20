@@ -31,7 +31,9 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
 
 ## Try it
 
-**Download:** build the app with `packaging/build_exe.ps1` (see below) and run `dist\hallflame\hallflame.exe`. On first start it asks for a free [Gemini API key](https://aistudio.google.com/apikey).
+**Download:** grab `hallflame-windows.zip` from the [latest release](https://github.com/royprateek88-hash/hallflame/releases/latest), unzip it anywhere and run `hallflame.exe`. On first start it asks for a free [Gemini API key](https://aistudio.google.com/apikey) (the voice runs on Gemini Live). For the task brain you can keep Gemini or pick another provider (Groq, NVIDIA, OpenRouter, OpenAI, Anthropic Claude, local Ollama, or any OpenAI-compatible API) and paste its key. Change keys and model later with right-click → **API keys and model…**.
+
+> Windows SmartScreen may warn because the app isn't code-signed: click *More info → Run anyway*.
 
 **From source:** Windows 10/11, Python 3.11+, [uv](https://docs.astral.sh/uv/):
 
@@ -63,7 +65,7 @@ Then just talk. You can also hover the flame and click ⌨ to type a command. So
 | **Move the mouse** | Pause; it resumes about 1.5 s after you stop |
 | **Esc twice** within 1 s, or the ■ button | Cancel the current task |
 | **Ctrl + Alt + Space** | Mute or unmute the microphone from anywhere |
-| Drag the flame / right-click it | Move it / menu: change API key, quit |
+| Drag the flame / right-click it | Move it / menu: API keys and model, quit |
 
 ## How it works
 
@@ -135,11 +137,18 @@ packaging/     PyInstaller build
 
 ## Status & roadmap
 
-hallflame is young and moving fast; expect rough edges. Next up:
-- acting mid-sentence (lower voice-activity latency);
-- an action-speed setting (Deliberate / Balanced / Fast);
-- full multi-monitor video;
-- a review countdown before sending.
+**v0.1** (current, [download](https://github.com/royprateek88-hash/hallflame/releases/latest)) is young and moving fast; expect rough edges.
+
+**[v2 milestone](https://github.com/royprateek88-hash/hallflame/milestones)** (planned):
+- **Alive notch.** Small ripples / heat wave on the flame while it hears you, so you can tell the mic is live without hovering, and you can tell a connection problem from an audio problem.
+- **Acknowledgement glow.** Like a smart speaker ring: an outline lights up when a command is received and glows red when something failed or wasn't understood.
+- **Network indicator.** Its own icon for a bad connection or slow network, so "hallflame is stuck" and "the network is slow" look different.
+- **Softer glass.** A little less opaque, a frosted white instead of pure white, and rounder corners.
+- **Soul.** One place for hallflame's emotion and personality spec (tone, temperament, how it reacts).
+- **Skills.** Teach hallflame how *you* do a task ("when I say invoice, open this sheet and…") and it reuses that.
+- **Memory.** Remembers everything you teach it, past conversations, and anything you ask it to remember. Stored locally, and you can view and delete it.
+
+Later: acting mid-sentence, an action-speed setting, full multi-monitor video, a review countdown before sending.
 
 Issues and PRs are welcome.
 

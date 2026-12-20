@@ -9,3 +9,5 @@ build/
 logs/
 *.spec
 build_exe.log
+dist-release/
+build-release/

@@ -313,11 +313,12 @@ def make_backend(settings) -> Backend:
     gemini = GeminiBackend(settings.api_key, settings.planner_model, settings.planner_fallbacks,
                            settings.planner_thinking)
     provider = settings.planner_provider
+    chosen = None
     if provider == "claude":
-        return ClaudeBackend(settings.claude_model, settings.anthropic_api_key or None)
+        chosen = ClaudeBackend(settings.claude_model, settings.anthropic_api_key or None)
     if provider in ("openai", "ollama"):
         base = settings.openai_base_url or ("http://localhost:11434/v1" if provider == "ollama" else None)
-        return OpenAIBackend(settings.openai_model, settings.openai_api_key or None, base, provider)
+        chosen = OpenAIBackend(settings.openai_model, settings.openai_api_key or None, base, provider)
     extras = {}
     if settings.nvidia_api_key:
         extras["nvidia"] = OpenAIBackend(settings.nvidia_model, settings.nvidia_api_key, NVIDIA_URL, "nvidia",
@@ -334,6 +335,8 @@ def make_backend(settings) -> Backend:
             raise SystemExit(f"HALLFLAME_PLANNER={provider} needs {provider.upper()}_API_KEY in .env")
         first = extras.pop(provider)
         return ChainBackend([first, gemini, *extras.values()])
+    if chosen is not None:  # your provider first; Gemini (and other saved keys) step in if it fails
+        return ChainBackend([chosen, gemini, *extras.values()])
     if provider == "auto" and extras:
         return ChainBackend([gemini, *extras.values()])  # Gemini first; others take over when its quota runs out
     return gemini

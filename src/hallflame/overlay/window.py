@@ -437,7 +437,7 @@ class Overlay(QWidget):
                            " QMenu::item:selected { background: #f4f4f5; }")
         menu.addAction("Type a command", self._toggle_input)
         if self._on_change_key is not None:
-            menu.addAction("Change Gemini API key…", lambda: self._on_change_key(False))
+            menu.addAction("API keys and model…", lambda: self._on_change_key(False))
         menu.addAction("Move back to the top", lambda: (setattr(self, "_anchored", True), self._reanchor()))
         menu.addSeparator()
         menu.addAction("Quit hallflame", self._on_quit)

@@ -33,7 +33,7 @@ def main() -> None:
     from PySide6.QtWidgets import QApplication
 
     from hallflame.config import MissingKey, save_user_setting
-    from hallflame.overlay.setup import app_icon, ask_for_key
+    from hallflame.overlay.setup import app_icon, ask_for_keys
     from hallflame.perception.screen import make_dpi_aware
 
     make_dpi_aware()
@@ -44,10 +44,12 @@ def main() -> None:
     try:
         settings = Settings.load()
     except MissingKey:
-        key = ask_for_key()  # first run: ask once, remember in %APPDATA%\hallflame\.env
-        if not key:
+        values = ask_for_keys(first_run=True)  # first run: ask once, remember in %APPDATA%\hallflame\.env
+        if not values:
             sys.exit(0)
-        logging.info("saved Gemini key to %s", save_user_setting("GEMINI_API_KEY", key))
+        for name, value in values.items():
+            save_user_setting(name, value)
+        logging.info("saved settings: %s", ", ".join(values))
         settings = Settings.load()
 
     from hallflame.agent.assistant import Assistant
@@ -123,12 +125,13 @@ def main() -> None:
         status("Stopped")
 
     def change_key(rejected: bool) -> None:
-        """Right-click → Change Gemini API key… (or Gemini rejected the key): ask, save, restart."""
-        problem = "That Gemini API key didn't work" if rejected else "Change your Gemini API key"
-        key = ask_for_key(problem)
-        if not key:
+        """Right-click → API keys… (or Gemini rejected the key): ask, save, restart."""
+        values = ask_for_keys("That Gemini API key didn't work" if rejected else "")
+        if not values:
             return
-        logging.info("saved new Gemini key to %s", save_user_setting("GEMINI_API_KEY", key))
+        for name, value in values.items():
+            save_user_setting(name, value)
+        logging.info("saved settings: %s", ", ".join(values))  # names only, never the keys
         restart()
 
     def restart() -> None:
