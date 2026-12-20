@@ -139,7 +139,7 @@ packaging/     PyInstaller build
 
 **v0.1** (current, [download](https://github.com/royprateek88-hash/hallflame/releases/latest)) is young and moving fast; expect rough edges.
 
-**[v2 milestone](https://github.com/royprateek88-hash/hallflame/milestones)** (planned):
+**[v2 milestone](docs/V2_MILESTONE.md)** (planned; full spec in the doc):
 - **Alive notch.** Small ripples / heat wave on the flame while it hears you, so you can tell the mic is live without hovering, and you can tell a connection problem from an audio problem.
 - **Acknowledgement glow.** Like a smart speaker ring: an outline lights up when a command is received and glows red when something failed or wasn't understood.
 - **Network indicator.** Its own icon for a bad connection or slow network, so "hallflame is stuck" and "the network is slow" look different.
