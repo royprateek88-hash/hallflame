@@ -29,7 +29,7 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
   - It never saves, closes, sends, deletes or buys unless you said so; *"don't save"* always wins.
   - It asks before typing into password fields or command shells.
   - A new request replaces the running one instead of queueing behind it.
-- ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass notch at the top of the screen with no running commentary. Text appears only for approvals, questions and errors. Everything else shows at a glance:
+- ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass notch at the top of the screen with no running commentary. It's visible to you but left out of screenshots, screen recordings and screen sharing. Text appears only for approvals, questions and errors. Everything else shows at a glance:
   - **Listening:** a faint ring breathes around the flame while the mic is live; heat-wave ripples follow your voice when it hears you; a softer dashed wave follows hallflame's own voice when it talks (so silence from your speakers points at the speakers, not hallflame).
   - **Acknowledgement, like a smart-speaker ring:** the outline sweeps orange when your request is received, glows softly while it works, pulses red on an error, and turns amber when it needs your approval.
   - **Network:** amber signal bars when the connection is slow, red when it's offline or reconnecting (hover for details), so "hallflame is stuck" and "the network is slow" look different.
@@ -163,7 +163,7 @@ packaging/     PyInstaller build
 - ✅ **Alive notch.** Ripples / heat wave on the flame while it hears you, a separate wave while it speaks, a muted dot.
 - ✅ **Acknowledgement glow.** Orange sweep on a received request, soft glow while working, red on errors, amber for approvals.
 - ✅ **Network indicator.** Amber when slow, red when offline or reconnecting.
-- ✅ **Softer glass.** A little more see-through, frosted warm white, a smaller notch. (Rounder corners are limited by Windows while the blur is on; see the doc.)
+- ✅ **Softer glass.** hallflame's own frosted glass: warm white, rounder (16 px) corners, a smaller notch. The pill is hidden from screenshots, recordings and screen sharing.
 - **Soul.** One place for hallflame's emotion and personality spec (tone, temperament, how it reacts).
 - **Skills.** Teach hallflame how *you* do a task ("when I say invoice, open this sheet and…") and it reuses that.
 - **Memory.** Remembers your preferences, past tasks, everything you teach it, past conversations, and anything you ask it to remember. Stored locally, and you can view and delete it.

@@ -10,7 +10,7 @@ hallflame a *proactive* assistant; see [Integration](#integration-the-proactive-
 | 1 | ✅ Alive notch: ripples / heat wave while it hears you (built) | UI | Roy + user feedback |
 | 2 | ✅ Acknowledgement glow: outline on command, red on error (built) | UI | user feedback |
 | 3 | ✅ Network indicator: bad connection / slow network (built) | UI + voice | Roy |
-| 4 | ✅ Softer glass: less opacity, frosted white (built; corners see item 4) | UI | Roy |
+| 4 | ✅ Softer glass: less opacity, frosted white, 16 px corners (built) | UI | Roy |
 | 5 | Soul: emotion and personality spec | brain | Roy |
 | 6 | Skills: teach hallflame how to do a task | brain | Roy |
 | 7 | Memory: preferences, past task history, what you teach, conversations | brain | Roy |
@@ -79,10 +79,12 @@ delay) shows amber, and normal use shows nothing.
 - Opacity down a little: acrylic tint alpha `0x38` → about `0x2C` (`overlay/glass.py` `enable_acrylic`).
 - Frosted white instead of pure white: tint `(250, 250, 252)` → a warm frosted white (about `(246, 244, 242)`)
   plus a 1 px inner highlight at about 35% white and a faint noise texture so it reads as frosted, not flat.
-- Corner radius up: **limited by Windows.** With the real blur on, Windows rounds the window at a fixed 8 px
-  (`DWMWCP_ROUND`), and custom window shapes (`SetWindowRgn`) are ignored on layered (see-through) windows;
-  tested on screen. A bigger radius needs hallflame to draw its own blur (capturing the screen behind the
-  pill), which would also hide the pill from screenshots and recordings. The no-blur fallback uses 16 px.
+- Corner radius up: **done, 16 px.** Windows' own blur is fixed at 8 px corners, so hallflame now draws its own
+  frosted glass: a background thread copies the small screen area behind the pill about 8 times a second
+  (~1 ms CPU each), blurs it, and paints it inside a properly rounded pill with a warm white veil. This uses
+  `WDA_EXCLUDEFROMCAPTURE`, so the pill is **left out of screenshots, screen recordings and screen sharing**
+  (it stays visible on your screen); that's also what keeps it out of hallflame's own screen feed. On
+  Windows versions without that flag it falls back to Windows' acrylic blur with 8 px corners.
 
 **Done when:** side-by-side screenshots on a light and a dark wallpaper look frosted, with text still at 4.5:1
 contrast.

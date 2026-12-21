@@ -53,6 +53,96 @@ def clip_to_pill(hwnd: int, width_px: int, height_px: int, radius_px: int) -> No
     user32.SetWindowRgn(hwnd, region, True)  # the window now owns the region
 
 
+WDA_EXCLUDEFROMCAPTURE = 0x11  # Windows 10 2004+: the window is left out of screenshots and recordings
+BACKDROP_FROST = 7  # blur strength for hallflame's own glass (shrink factor)
+
+
+def exclude_from_capture(hwnd: int) -> bool:
+    """Keep the window out of screenshots, screen recordings and screen sharing (it stays visible on your
+    screen). This is also what lets hallflame draw its own blur: capturing the screen behind the pill
+    doesn't capture the pill itself. Returns True only if Windows confirms it."""
+    try:
+        user32 = ctypes.WinDLL("user32")
+        user32.SetWindowDisplayAffinity.argtypes = (wintypes.HWND, wintypes.DWORD)
+        user32.GetWindowDisplayAffinity.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+        if not user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
+            return False
+        got = wintypes.DWORD(0)
+        return bool(user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(got))) and got.value == WDA_EXCLUDEFROMCAPTURE
+    except (OSError, AttributeError) as exc:
+        log.info("can't exclude the pill from capture: %s", exc)
+        return False
+
+
+def capture_behind(x: int, y: int, w: int, h: int):
+    """Screenshot of a screen area (physical pixels) as a QImage, or None. Windows excluded from capture
+    (the pill) aren't in it, so this is what's *behind* the pill."""
+    if w <= 0 or h <= 0:
+        return None
+    # Copy just this small area with GDI (a full-desktop grab + crop costs ~70 ms; this is ~1-3 ms).
+    user32, gdi32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleDC.argtypes = (wintypes.HDC,)
+    gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+    gdi32.CreateDIBSection.argtypes = (wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
+                                       ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD)
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    gdi32.SelectObject.argtypes = (wintypes.HDC, wintypes.HGDIOBJ)
+    gdi32.BitBlt.argtypes = (wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                             wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD)
+    gdi32.DeleteObject.argtypes = (wintypes.HGDIOBJ,)
+    gdi32.DeleteDC.argtypes = (wintypes.HDC,)
+    user32.GetDC.restype = wintypes.HDC
+    user32.GetDC.argtypes = (wintypes.HWND,)
+    user32.ReleaseDC.argtypes = (wintypes.HWND, wintypes.HDC)
+
+    class _BitmapInfoHeader(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                    ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                    ("biClrImportant", wintypes.DWORD)]
+
+    screen = user32.GetDC(None)
+    mem = gdi32.CreateCompatibleDC(screen)
+    header = _BitmapInfoHeader(ctypes.sizeof(_BitmapInfoHeader), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)  # top-down
+    bits = ctypes.c_void_p()
+    bmp = gdi32.CreateDIBSection(mem, ctypes.byref(header), 0, ctypes.byref(bits), None, 0)
+    try:
+        if not bmp or not bits:
+            return None
+        old = gdi32.SelectObject(mem, bmp)
+        ok = gdi32.BitBlt(mem, 0, 0, w, h, screen, x, y, 0x00CC0020 | 0x40000000)  # SRCCOPY | CAPTUREBLT
+        gdi32.SelectObject(mem, old)
+        if not ok:
+            return None
+        from PySide6.QtGui import QImage
+
+        data = ctypes.string_at(bits, w * h * 4)
+        return QImage(data, w, h, w * 4, QImage.Format_RGB32).copy()
+    except Exception as exc:  # noqa: BLE001 - a missed frame just keeps the previous backdrop
+        log.debug("backdrop capture failed: %s", exc)
+        return None
+    finally:
+        if bmp:
+            gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mem)
+        user32.ReleaseDC(None, screen)
+
+
+def frost(img, pad: int, factor: int = 7):
+    """Blur a captured backdrop (cheap: shrink then smoothly enlarge, twice) and crop off the padding that
+    was captured around it so the edges blur naturally."""
+    from PySide6.QtCore import Qt
+
+    w, h = img.width(), img.height()
+    small = img.scaled(max(1, w // factor), max(1, h // factor), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    small = small.scaled(max(1, w // (factor * 2)), max(1, h // (factor * 2)), Qt.IgnoreAspectRatio,
+                         Qt.SmoothTransformation)
+    blurred = small.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return blurred.copy(pad, pad, max(1, w - 2 * pad), max(1, h - 2 * pad))
+
+
 def round_corners(hwnd: int) -> bool:
     """Windows 11 rounded window corners (DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND, ~8 px)."""
     try:

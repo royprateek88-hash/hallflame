@@ -23,8 +23,11 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QPu
                                QVBoxLayout, QWidget)
 
 BG = QColor(252, 252, 253, 245)          # light mode: near-white
-GLASS_RADIUS = 8.0  # Windows 11 rounds the blurred window at 8 px (it can't be changed for blur windows)
-FALLBACK_RADIUS = 16.0  # without Windows blur we draw the pill ourselves, so it can be rounder
+GLASS_RADIUS = 8.0  # Windows 11 rounds its own (acrylic) blur at 8 px; used only as a fallback
+FALLBACK_RADIUS = 16.0  # hallflame's own frosted glass (and the plain fallback) can be rounder
+OWN_TINT = QColor(246, 244, 242, 178)  # frosted warm white veil over the blurred backdrop (~70%)
+BACKDROP_MS = 120    # how often the blurred backdrop behind the pill is refreshed
+BACKDROP_PAD = 14    # extra area captured around the pill so its edges blur naturally (physical px)
 GLASS_TINT = (246, 244, 242)  # frosted warm white (was pure white)
 GLASS_ALPHA = 0x2C            # tint strength: a little more see-through than before (0x38)
 GLASS_FALLBACK = QColor(246, 244, 242, 150)  # see-through light glass when Windows blur isn't available
@@ -300,6 +303,7 @@ class Overlay(QWidget):
     approval_requested = Signal(str)
     notice = Signal(str)              # something the user should read (error / question): shown briefly
     change_key_requested = Signal(bool)  # True = the current key was rejected (thread-safe)
+    backdrop_ready = Signal(object)   # blurred backdrop (QImage) from the capture thread
     ack_changed = Signal(str)         # "received" | "error" | "done": the outline acknowledges it
     net_changed = Signal(str, str)    # network state ("good" | "slow" | "offline" | "connecting"), detail
 
@@ -326,7 +330,13 @@ class Overlay(QWidget):
         self._busy = False
         self._hover = False
         self._anchored = True  # stays at top-center until the user drags it
-        self._glass = False       # Windows acrylic blur active?
+        self._glass = False       # Windows acrylic blur active? (fallback when hallflame's own glass isn't)
+        self._own_glass = False   # hallflame draws its own blur (and the pill is hidden from screenshots)
+        self._backdrop = None     # the blurred screen area behind the pill (QImage)
+        self._backdrop_box: tuple[int, int, int, int, float] | None = None  # physical x, y, w, h + dpr
+        self._backdrop_on = False
+        self._backdrop_wake = None  # threading.Event, set to refresh right away (e.g. after a move)
+        self.backdrop_ready.connect(self._set_backdrop)
         self._glass_tried = False
         self._shown_once = False
         self._size_anim = QVariantAnimation(self, duration=200, easingCurve=QEasingCurve.OutCubic)
@@ -524,17 +534,83 @@ class Overlay(QWidget):
         super().showEvent(e)
         if not self._glass_tried:
             self._glass_tried = True
-            from hallflame.overlay.glass import enable_acrylic, round_corners
+            from hallflame.overlay.glass import enable_acrylic, exclude_from_capture, round_corners
 
-            self._glass = (enable_acrylic(int(self.winId()), GLASS_TINT, GLASS_ALPHA)
-                           and round_corners(int(self.winId())))
-            if not self._glass:  # couldn't get both blur and rounded corners: plain see-through instead
-                enable_acrylic_off(int(self.winId()))
+            # Preferred: our own frosted glass. Hiding the pill from capture is what makes it possible (we
+            # capture what's behind it, not the pill itself), and keeps it out of screenshots and recordings.
+            self._own_glass = exclude_from_capture(int(self.winId()))
+            if self._own_glass:
+                self._start_backdrop_thread()
+            else:  # older Windows: let Windows blur it (8 px corners), or plain see-through
+                self._glass = (enable_acrylic(int(self.winId()), GLASS_TINT, GLASS_ALPHA)
+                               and round_corners(int(self.winId())))
+                if not self._glass:
+                    enable_acrylic_off(int(self.winId()))
+        if self._own_glass:
+            self._backdrop_on = True
+            self._note_box()
         self._update_region()
         if not self._shown_once:  # fade in the first time
             self._shown_once = True
             self.setWindowOpacity(0.0)
             self._fade_in.start()
+
+    def hideEvent(self, e) -> None:  # noqa: N802
+        super().hideEvent(e)
+        self._backdrop_on = False
+
+    def moveEvent(self, e) -> None:  # noqa: N802
+        super().moveEvent(e)
+        self._note_box()
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        self._note_box()
+
+    def _note_box(self) -> None:
+        """Tell the capture thread where the pill is now (and refresh right away)."""
+        if not self._own_glass:
+            return
+        dpr = self.devicePixelRatioF()
+        g = self.geometry()
+        self._backdrop_box = (round(g.x() * dpr), round(g.y() * dpr), round(g.width() * dpr),
+                              round(g.height() * dpr), dpr)
+        if self._backdrop_wake is not None:
+            self._backdrop_wake.set()
+
+    def _start_backdrop_thread(self) -> None:
+        """Capture + blur what's behind the pill ~8 times a second, off the UI thread: a screen copy waits
+        ~12 ms for Windows to finish composing the frame (only ~1 ms of CPU), which would stutter the flame
+        if it ran here."""
+        import threading
+
+        from hallflame.overlay.glass import BACKDROP_FROST, capture_behind, frost
+
+        self._backdrop_wake = threading.Event()
+        self._backdrop_on = True
+        self._note_box()
+
+        def loop() -> None:
+            while True:
+                self._backdrop_wake.wait(BACKDROP_MS / 1000)
+                self._backdrop_wake.clear()
+                box = self._backdrop_box
+                if not self._backdrop_on or box is None:
+                    continue
+                x, y, w, h, dpr = box
+                pad = BACKDROP_PAD
+                shot = capture_behind(x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+                if shot is None:
+                    continue
+                img = frost(shot, pad, BACKDROP_FROST)
+                img.setDevicePixelRatio(dpr)
+                self.backdrop_ready.emit(img)
+
+        threading.Thread(target=loop, daemon=True, name="backdrop").start()
+
+    def _set_backdrop(self, img) -> None:
+        self._backdrop = img
+        self.update()
 
     def _fade(self, widget, show: bool) -> None:
         """Show a control with a short fade (hiding is instant — the pill shrinks smoothly anyway)."""
@@ -590,7 +666,19 @@ class Overlay(QWidget):
         radius = GLASS_RADIUS if self._glass else min(FALLBACK_RADIUS, rect.height() / 2)
         path = QPainterPath()
         path.addRoundedRect(rect, radius, radius)
-        if self._glass:
+        if self._own_glass and self._backdrop is not None:
+            # hallflame's own frosted glass: the blurred screen behind, a warm white veil, a soft sheen
+            p.save()
+            p.setClipPath(path)
+            p.drawImage(QRectF(self.rect()), self._backdrop)
+            p.restore()
+            p.fillPath(path, OWN_TINT)
+            sheen = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            sheen.setColorAt(0.0, QColor(255, 255, 255, 70))
+            sheen.setColorAt(0.6, QColor(255, 255, 255, 12))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.fillPath(path, sheen)
+        elif self._glass:
             # frosted glass: Windows blurs what's behind (tinted warm white); we add grain + a soft sheen
             sheen = QLinearGradient(rect.topLeft(), rect.bottomLeft())
             sheen.setColorAt(0.0, QColor(255, 255, 255, 58))
@@ -604,10 +692,13 @@ class Overlay(QWidget):
         if self._approval:
             p.setPen(QPen(AMBER, 1.5))
         else:
-            p.setPen(QPen(QColor(255, 255, 255, 140 if self._glass else 90), 1))
+            p.setPen(QPen(QColor(255, 255, 255, 140 if (self._glass or self._own_glass) else 90), 1))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
-        if not self._glass:
+        if self._own_glass:
+            p.setPen(QPen(QColor(0, 0, 0, 22), 1))  # faint outer line so it holds its shape on white pages
+            p.drawRoundedRect(rect, radius, radius)
+        elif not self._glass:
             p.setPen(QPen(BORDER, 1))
             p.drawRoundedRect(rect, radius, radius)
         if not self._approval:
