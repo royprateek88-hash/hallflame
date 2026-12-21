@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import numpy as np
 from google import genai
@@ -22,6 +23,7 @@ from hallflame.agent.assistant import Assistant
 from hallflame.agent.tools import LONG_TOOLS, VOICE_DECLARATIONS, system_prompt
 from hallflame.config import Settings
 from hallflame.voice.echo import EchoGuard, Player
+from hallflame.voice.health import NetHealth
 from hallflame.voice.screenfeed import ScreenFeed
 
 log = logging.getLogger(__name__)
@@ -49,7 +51,7 @@ def voice_tools(non_blocking: bool = True) -> list[dict]:
 class LiveVoice:
     def __init__(self, settings: Settings, assistant: Assistant, on_caption=lambda _t: None,
                  on_level=lambda _l: None, on_voice_state=lambda _s: None, on_status=lambda _s: None,
-                 on_bad_key=lambda: None):
+                 on_bad_key=lambda: None, on_ack=lambda _k: None, on_net=lambda _s, _d: None):
         self.settings = settings
         self.assistant = assistant
         self.player = Player(OUT_RATE)
@@ -66,6 +68,9 @@ class LiveVoice:
         self._on_voice_state = on_voice_state  # "listening" | "speaking"
         self._on_status = on_status
         self._on_bad_key = on_bad_key      # Gemini rejected the API key: ask for a new one
+        self._on_ack = on_ack              # "received": hallflame got your request (the pill outline sweeps)
+        self.health = NetHealth(on_net)    # network state for the pill's network icon
+        self._asked_at: float | None = None  # when you last finished saying / typing something
         self._voice_state = ""
         self._caption = ""
         self._heard = ""
@@ -117,6 +122,7 @@ class LiveVoice:
         # Live sessions are only served on v1alpha for this key; v1beta/v1 return HTTP 404.
         client = genai.Client(api_key=self.settings.api_key, http_options={"api_version": "v1alpha"})
         self.player.start()
+        probes = asyncio.create_task(self.health.run_probes())
         attempt = 0
         with sd.RawInputStream(samplerate=IN_RATE, channels=1, dtype="int16", blocksize=CHUNK,
                                callback=self._mic_callback):
@@ -125,6 +131,7 @@ class LiveVoice:
                     async with client.aio.live.connect(model=self.settings.live_model,
                                                        config=self._config()) as session:
                         self._session = session
+                        self.health.session_up()
                         attempt = 0
                         log.info("Live session open (voice %s / %s, planner %s, echo guard %s, resumed %s)",
                                  self.settings.live_model, self.settings.voice,
@@ -146,6 +153,9 @@ class LiveVoice:
                         return  # don't hammer the server with a key that will never work
                 finally:
                     self._session = None
+                    self.health.session_down()
+                if probes.done():  # never let the probe loop die silently
+                    probes = asyncio.create_task(self.health.run_probes())
                 delay = RECONNECT_DELAYS[min(attempt, len(RECONNECT_DELAYS) - 1)]
                 attempt += 1
                 self._on_status("Reconnecting…")
@@ -190,6 +200,7 @@ class LiveVoice:
         while True:
             text = await self._text_queue.get()
             self.assistant.user_words = text
+            self._asked_at = time.monotonic()
             await session.send_client_content(
                 turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
 
@@ -209,6 +220,12 @@ class LiveVoice:
         if msg.tool_call_cancellation and msg.tool_call_cancellation.ids:
             self._cancelled.update(msg.tool_call_cancellation.ids)
             log.info("server cancelled tool calls %s", msg.tool_call_cancellation.ids)
+        if self._asked_at is not None and (msg.data or msg.tool_call or (
+                msg.server_content and msg.server_content.output_transcription)):
+            # first sign of an answer: acknowledge, and note how long it took (network health)
+            self.health.reply(time.monotonic() - self._asked_at)
+            self._asked_at = None
+            self._on_ack("received")
         if msg.data:
             if not self.player.playing:
                 self.echo.new_reply()
@@ -219,6 +236,7 @@ class LiveVoice:
             self.player.flush()
         if sc and sc.input_transcription and sc.input_transcription.text:
             self._heard += sc.input_transcription.text
+            self._asked_at = time.monotonic()  # (the last words of a request arrive right as you finish)
             self.assistant.user_words = self._heard.strip()
             self._on_caption(f'You: "{self._heard.strip()}"')
         if sc and sc.output_transcription and sc.output_transcription.text:

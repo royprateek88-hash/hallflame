@@ -145,7 +145,9 @@ def main() -> None:
         # the flame shows "working" while a task runs; otherwise listening / speaking
         on_voice_state=lambda s: None if agent.task_running else overlay.state_changed.emit(s),
         on_status=lambda t: overlay.status_changed.emit(t),
-        on_bad_key=lambda: overlay.change_key_requested.emit(True))
+        on_bad_key=lambda: overlay.change_key_requested.emit(True),
+        on_ack=lambda kind: overlay.ack_changed.emit(kind),            # outline sweep: "got it"
+        on_net=lambda state, detail: overlay.net_changed.emit(state, detail))  # network icon
 
     def takeover(why: str) -> None:
         if agent.task_running and not agent.cancel.is_set():
@@ -191,6 +193,8 @@ def main() -> None:
     overlay = Overlay(on_text=voice.send_text, on_stop=stop_task, on_mute=set_muted, on_quit=stop,
                       on_hush=voice.hush, on_change_key=change_key)
     overlay.set_decision_handler(decide)
+    overlay.orb.playback_level = lambda: voice.player.level  # the "hallflame is speaking" wave
+    overlay.net_changed.emit(voice.health.state, voice.health.detail)
     overlay.show()
     if settings.start_muted:
         overlay.mic.setChecked(True)  # emits toggled → voice.muted = True

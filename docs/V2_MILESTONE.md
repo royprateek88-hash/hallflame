@@ -7,10 +7,10 @@ hallflame a *proactive* assistant; see [Integration](#integration-the-proactive-
 
 | # | Item | Area | Source |
 |---|------|------|--------|
-| 1 | Alive notch: ripples / heat wave while it hears you | UI | Roy + user feedback |
-| 2 | Acknowledgement glow: outline on command, red on error | UI | user feedback |
-| 3 | Network indicator: bad connection / slow network | UI + voice | Roy |
-| 4 | Softer glass: less opacity, frosted white, rounder corners | UI | Roy |
+| 1 | ✅ Alive notch: ripples / heat wave while it hears you (built) | UI | Roy + user feedback |
+| 2 | ✅ Acknowledgement glow: outline on command, red on error (built) | UI | user feedback |
+| 3 | ✅ Network indicator: bad connection / slow network (built) | UI + voice | Roy |
+| 4 | ✅ Softer glass: less opacity, frosted white (built; corners see item 4) | UI | Roy |
 | 5 | Soul: emotion and personality spec | brain | Roy |
 | 6 | Skills: teach hallflame how to do a task | brain | Roy |
 | 7 | Memory: preferences, past task history, what you teach, conversations | brain | Roy |
@@ -79,7 +79,10 @@ delay) shows amber, and normal use shows nothing.
 - Opacity down a little: acrylic tint alpha `0x38` → about `0x2C` (`overlay/glass.py` `enable_acrylic`).
 - Frosted white instead of pure white: tint `(250, 250, 252)` → a warm frosted white (about `(246, 244, 242)`)
   plus a 1 px inner highlight at about 35% white and a faint noise texture so it reads as frosted, not flat.
-- Corner radius up: `GLASS_RADIUS = 8.0` → 14 to 16 (`overlay/window.py`), matched in `clip_to_pill`.
+- Corner radius up: **limited by Windows.** With the real blur on, Windows rounds the window at a fixed 8 px
+  (`DWMWCP_ROUND`), and custom window shapes (`SetWindowRgn`) are ignored on layered (see-through) windows;
+  tested on screen. A bigger radius needs hallflame to draw its own blur (capturing the screen behind the
+  pill), which would also hide the pill from screenshots and recordings. The no-blur fallback uses 16 px.
 
 **Done when:** side-by-side screenshots on a light and a dark wallpaper look frosted, with text still at 4.5:1
 contrast.

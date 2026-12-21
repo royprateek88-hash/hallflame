@@ -29,6 +29,8 @@ class Player:
         self._lock = threading.Lock()
         self._stream = None
         self.last_audio = 0.0  # monotonic time audio was last played
+        self._level = 0.0      # loudness of what's playing, 0..1 (the flame's "speaking" wave)
+        self._level_at = 0.0
 
     def start(self) -> None:
         import sounddevice as sd
@@ -60,6 +62,12 @@ class Player:
     def playing(self) -> bool:
         return self.pending_seconds > 0 or time.monotonic() - self.last_audio < TAIL_SECONDS
 
+    @property
+    def level(self) -> float:
+        """Loudness of hallflame's voice right now, 0..1 (fades to 0 when nothing plays)."""
+        age = time.monotonic() - self._level_at
+        return self._level if age < 0.15 else self._level * max(0.0, 1 - (age - 0.15) / 0.3)
+
     def _callback(self, outdata, frames, _time, _status) -> None:
         need = frames * 2
         with self._lock:
@@ -67,6 +75,12 @@ class Player:
             del self._buf[:need]
         if chunk:
             self.last_audio = time.monotonic()
+            import numpy as np
+
+            samples = np.frombuffer(chunk[: len(chunk) // 2 * 2], dtype=np.int16).astype(np.float32)
+            loud = float(np.sqrt(np.mean(samples * samples))) / 5000.0 if samples.size else 0.0
+            self._level = min(1.0, max(loud, self._level * 0.8))
+            self._level_at = self.last_audio
         outdata[:len(chunk)] = chunk
         if len(chunk) < need:
             outdata[len(chunk):] = b"\x00" * (need - len(chunk))
