@@ -13,6 +13,8 @@
 
 Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI's Skydive (a voice agent that drives your Mac) and built for Windows, free to run, and model-agnostic. *Not affiliated with OpenAI or Google.*
 
+▶️ **[Watch the 15-second promo](media/promo/hallflame-promo-16x9.mp4)**
+
 ---
 
 ## Highlights
@@ -27,7 +29,10 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
   - It never saves, closes, sends, deletes or buys unless you said so; *"don't save"* always wins.
   - It asks before typing into password fields or command shells.
   - A new request replaces the running one instead of queueing behind it.
-- ✨ **Stays out of the way.** The UI is a small frosted-glass flame at the top of the screen with no running commentary. Text appears only for approvals, questions and errors.
+- ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass notch at the top of the screen with no running commentary. Text appears only for approvals, questions and errors. Everything else shows at a glance:
+  - **Listening:** a faint ring breathes around the flame while the mic is live; heat-wave ripples follow your voice when it hears you; a softer dashed wave follows hallflame's own voice when it talks (so silence from your speakers points at the speakers, not hallflame).
+  - **Acknowledgement, like a smart-speaker ring:** the outline sweeps orange when your request is received, glows softly while it works, pulses red on an error, and turns amber when it needs your approval.
+  - **Network:** amber signal bars when the connection is slow, red when it's offline or reconnecting (hover for details), so "hallflame is stuck" and "the network is slow" look different.
 
 ## Try it
 
@@ -66,6 +71,21 @@ Then just talk. You can also hover the flame and click ⌨ to type a command. So
 | **Esc twice** within 1 s, or the ■ button | Cancel the current task |
 | **Ctrl + Alt + Space** | Mute or unmute the microphone from anywhere |
 | Drag the flame / right-click it | Move it / menu: API keys and model, quit |
+
+**Reading the notch**
+
+| You see | It means |
+|---|---|
+| Faint ring breathing around the flame | Mic is on, connected, listening |
+| Wavy ripples coming off the flame | It hears you |
+| Softer dashed wave | hallflame is talking (no sound? check your speakers / volume) |
+| Dim flame with a slashed dot | Mic muted (Ctrl + Alt + Space) |
+| Orange sweep around the edge | Your request was received |
+| Soft orange glow on the edge | Working on it |
+| Red pulses | Something failed or it didn't understand; the reason shows in text |
+| Amber edge with Allow / Deny | Waiting for your approval |
+| Amber signal bars | Slow network |
+| Red signal bars with × | Offline or reconnecting |
 
 ## How it works
 
@@ -137,13 +157,13 @@ packaging/     PyInstaller build
 
 ## Status & roadmap
 
-**v0.1** (current, [download](https://github.com/royprateek88-hash/hallflame/releases/latest)) is young and moving fast; expect rough edges.
+**v0.2** (current, [download](https://github.com/royprateek88-hash/hallflame/releases/latest)) is young and moving fast; expect rough edges.
 
-**[v2 milestone](docs/V2_MILESTONE.md)** (planned; full spec in the doc):
-- **Alive notch.** Small ripples / heat wave on the flame while it hears you, so you can tell the mic is live without hovering, and you can tell a connection problem from an audio problem.
-- **Acknowledgement glow.** Like a smart speaker ring: an outline lights up when a command is received and glows red when something failed or wasn't understood.
-- **Network indicator.** Its own icon for a bad connection or slow network, so "hallflame is stuck" and "the network is slow" look different.
-- **Softer glass.** A little less opaque, a frosted white instead of pure white, and rounder corners.
+**[v2 milestone](docs/V2_MILESTONE.md)** (full spec in the doc):
+- ✅ **Alive notch.** Ripples / heat wave on the flame while it hears you, a separate wave while it speaks, a muted dot.
+- ✅ **Acknowledgement glow.** Orange sweep on a received request, soft glow while working, red on errors, amber for approvals.
+- ✅ **Network indicator.** Amber when slow, red when offline or reconnecting.
+- ✅ **Softer glass.** A little more see-through, frosted warm white, a smaller notch. (Rounder corners are limited by Windows while the blur is on; see the doc.)
 - **Soul.** One place for hallflame's emotion and personality spec (tone, temperament, how it reacts).
 - **Skills.** Teach hallflame how *you* do a task ("when I say invoice, open this sheet and…") and it reuses that.
 - **Memory.** Remembers your preferences, past tasks, everything you teach it, past conversations, and anything you ask it to remember. Stored locally, and you can view and delete it.
@@ -152,7 +172,7 @@ packaging/     PyInstaller build
 
 Later: acting mid-sentence, an action-speed setting, full multi-monitor video, a review countdown before sending.
 
-Issues and PRs are welcome.
+Issues and PRs are welcome. If hallflame misbehaves, the logs in `%APPDATA%\hallflame\logs` (`hallflame.log`, and `crash.log` if it ever crashes) show what happened.
 
 ## Author
 
