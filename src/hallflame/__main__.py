@@ -197,7 +197,7 @@ def main() -> None:
 
     def pause() -> None:  # you grabbed the mouse: hold on until you let go
         agent.paused.set()
-        drawings.companion_changed.emit("paused", "")  # amber shard, still
+        drawings.companion_changed.emit("paused", "")  # hides the shard: you have the mouse
         status("Paused — you have the mouse")
 
     def unpause() -> None:

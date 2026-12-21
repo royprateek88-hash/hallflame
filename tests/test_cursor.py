@@ -121,21 +121,28 @@ def test_label_pill_flips_at_screen_edge(app):
     assert rightmost < 220
 
 
-def test_draw_layer_companion_lifecycle(app):
+def _layer(monkeypatch, cursor):
     from hallflame.overlay.drawings import DrawLayer
 
     layer = DrawLayer()
+    monkeypatch.setattr(layer, "_cursor_at_tip", lambda: cursor["at_tip"])
+    return layer
+
+
+def test_draw_layer_companion_lifecycle(app, monkeypatch):
+    import time
+
+    layer = _layer(monkeypatch, {"at_tip": True})
     assert not layer._companion_visible(0)
     layer._move_companion(500, 400)
     layer._move_companion(700, 380)
     assert layer._comp_state == "working"
-    import time
-
     now = time.monotonic()
     assert layer._companion_visible(now)
     assert len(layer._comp_history) == 2
     layer._set_companion("approval")
     assert layer._comp_state == "approval"
+    assert layer._companion_visible(now + 30)  # waits at the target for your answer
     layer._set_companion("working")
     layer._set_companion("idle")           # task landed -> Done check
     assert layer._comp_state == "done"
@@ -146,10 +153,41 @@ def test_draw_layer_companion_lifecycle(app):
     assert not layer._companion_visible(now)
 
 
-def test_error_status_suppresses_done(app):
-    from hallflame.overlay.drawings import DrawLayer
+def test_no_second_cursor_left_behind(app, monkeypatch):
+    import time
 
-    layer = DrawLayer()
+    cursor = {"at_tip": True}
+    layer = _layer(monkeypatch, cursor)
+    layer._move_companion(500, 400)
+    now = time.monotonic()
+    assert layer._companion_visible(now)
+    assert not layer._companion_visible(now + 1.5)  # hallflame stopped driving: shard goes away
+    cursor["at_tip"] = False                          # you moved the real mouse
+    assert not layer._companion_visible(now)
+    cursor["at_tip"] = True
+    layer._set_companion("paused")                    # you grabbed the mouse: hidden, no Done check
+    assert layer._comp_state == "idle" and not layer._companion_visible(now)
+
+
+def test_layer_is_idle_when_nothing_moves(app, monkeypatch):
+    import time
+
+    from hallflame.overlay import drawings
+
+    layer = _layer(monkeypatch, {"at_tip": True})
+    layer._set_glow(True)
+    assert layer._animating(time.monotonic())               # glow fading in
+    layer._glow_t0 -= 5
+    assert not layer._animating(time.monotonic())           # static glow: no 60 fps repaint
+    layer._tick()
+    assert layer._timer.interval() == drawings.SLOW_MS
+    layer._move_companion(300, 300)
+    assert layer._animating(time.monotonic())
+    assert layer._timer.interval() == drawings.FAST_MS
+
+
+def test_error_status_suppresses_done(app, monkeypatch):
+    layer = _layer(monkeypatch, {"at_tip": True})
     layer._move_companion(500, 400)
     layer._on_status("Error: couldn't find the Save button")
     assert layer._comp_state == "error"

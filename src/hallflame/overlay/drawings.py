@@ -35,6 +35,10 @@ GLOW_WIDTH = 7
 DONE_SECONDS = 1.6     # how long the check + burst lingers after a task lands
 ERROR_SECONDS = 2.4
 TRAIL_SECONDS = 0.30   # how much flight history the dotted trail shows
+LINGER_SECONDS = 1.0   # the shard stays this long after hallflame last moved the cursor
+NEAR_PX = 8            # ...and only while the real cursor is still at its tip (else you took the mouse)
+FAST_MS, SLOW_MS = 16, 120  # timer: ~60 fps while something moves, a cheap check otherwise
+GLOW_FADE = 0.35
 
 
 class DrawLayer(QWidget):
@@ -63,6 +67,9 @@ class DrawLayer(QWidget):
         self._comp_tilt = 0.0
         self._comp_scale = 1.0
         self._error_until = 0.0       # a recent error/stop suppresses the Done check
+        self._last_drive = 0.0        # when hallflame last moved the cursor
+        self._comp_rect = QRectF()    # area the companion last painted (repaint only that)
+        self._was_visible = False
         screen = QGuiApplication.primaryScreen()
         self.setGeometry(screen.geometry())
         self._dpr = screen.devicePixelRatio() or 1.0
@@ -71,7 +78,7 @@ class DrawLayer(QWidget):
         self.cursor_moved.connect(self._move_companion)
         self.companion_changed.connect(self._set_companion)
         self.status_changed.connect(self._on_status)
-        self._timer = QTimer(self, interval=16, timeout=self._tick)  # ~60 fps while something animates
+        self._timer = QTimer(self, interval=FAST_MS, timeout=self._tick)
 
     # ---------------------------------------------------------------- state
 
@@ -99,14 +106,22 @@ class DrawLayer(QWidget):
                 self._comp_tilt += (target - self._comp_tilt) * 0.35
                 self._comp_scale = min(1.12, self._comp_scale + 0.02)
         self._comp_pos = (x, y)
+        self._last_drive = now
         self._comp_history.append((x, y, now))
         self._comp_history = [h for h in self._comp_history if now - h[2] <= TRAIL_SECONDS]
         if self._comp_state in ("idle", "done", "error"):
             self._comp_state, self._comp_label, self._comp_since = "working", "", now
-        self._refresh()
+        if not self._was_visible:
+            self._refresh()  # first sample shows the layer; after that the timer repaints just the cursor area
+        elif self._timer.interval() != FAST_MS:
+            self._timer.setInterval(FAST_MS)
 
     def _set_companion(self, state: str, label: str = "") -> None:
         now = time.monotonic()
+        if state == "paused":  # you have the mouse: no shard left behind (the flame pill says Paused)
+            self._comp_state, self._comp_label, self._comp_history = "idle", "", []
+            self._refresh()
+            return
         if state == "idle":
             # A task just landed: show the check, unless it ended in an error/stop.
             if self._comp_state == "working" and self._comp_pos is not None \
@@ -135,20 +150,56 @@ class DrawLayer(QWidget):
                 self._error_until = time.monotonic() + ERROR_SECONDS
 
     def _companion_visible(self, now: float) -> bool:
+        """The shard shows only right where hallflame is driving: during a flight, up to LINGER_SECONDS after
+        (longer while it waits for your approval), and never once the real cursor has moved away from its
+        tip, so there's never a second cursor left on screen."""
         if self._comp_pos is None or self._comp_state == "idle":
             return False
         if self._comp_state in ("done", "error"):
-            return now < self._comp_until
-        return True
+            if now >= self._comp_until:
+                return False
+        elif self._comp_state not in ("approval", "waiting") and now - self._last_drive > LINGER_SECONDS:
+            return False
+        return self._cursor_at_tip()
+
+    def _cursor_at_tip(self) -> bool:
+        try:
+            from hallflame.executor import win32
+
+            cx, cy = win32.cursor_pos()
+        except Exception:  # noqa: BLE001 - no Windows cursor (offscreen)
+            return True
+        return math.hypot(cx - self._comp_pos[0], cy - self._comp_pos[1]) <= NEAR_PX
+
+    def _animating(self, now: float) -> bool:
+        """Something on the layer is moving (needs ~60 fps); otherwise a slow, paint-free tick is enough."""
+        return (bool(self._comp_history) or now - self._last_drive < LINGER_SECONDS
+                or self._comp_state in ("done", "error")
+                or any(s.kind == "ripple" for s in self._shapes)
+                or (self._glow and now - self._glow_t0 < GLOW_FADE))
 
     def _refresh(self) -> None:
-        active = bool(self._shapes) or self._glow or self._companion_visible(time.monotonic())
+        now = time.monotonic()
+        visible = self._companion_visible(now)
+        self._was_visible = visible
+        active = bool(self._shapes) or self._glow or visible
         self.setVisible(active)
-        if active and not self._timer.isActive():
-            self._timer.start()
-        elif not active:
+        if active:
+            self._timer.setInterval(FAST_MS if self._animating(now) else SLOW_MS)
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
             self._timer.stop()
-        self.update()
+        self.update()  # state changes are rare: one full repaint is fine
+
+    def _companion_area(self) -> QRectF:
+        """Everything the companion may paint: shard, state pill (either side) and the spark trail."""
+        tip = self._pt(*self._comp_pos)
+        area = QRectF(tip.x() - 240, tip.y() - 70, 490, 160)
+        for x, y, _t in self._comp_history:
+            q = self._pt(x, y)
+            area = area.united(QRectF(q.x() - 12, q.y() - 12, 24, 24))
+        return area
 
     def _tick(self) -> None:
         now = time.monotonic()
@@ -159,12 +210,32 @@ class DrawLayer(QWidget):
         self._comp_scale += (1.0 - self._comp_scale) * 0.18
         if self._comp_state in ("done", "error") and now >= self._comp_until:
             self._comp_state, self._comp_label = "idle", ""
-        if len(alive) != len(self._shapes) or \
-                (not alive and not self._glow and not self._companion_visible(now)):
+        visible = self._companion_visible(now)
+        if len(alive) != len(self._shapes) or visible != self._was_visible:
             self._shapes = alive
             self._refresh()
-        else:
+            if not visible:
+                self._comp_rect = QRectF()
+            return
+        animating = self._animating(now)
+        want = FAST_MS if animating else SLOW_MS
+        if self._timer.interval() != want:
+            self._timer.setInterval(want)
+        if not animating:
+            return  # nothing moves: no repaint at all
+        # repaint only what changed: the companion's old + new area, ripples, the glow while it fades in
+        dirty = self._comp_rect
+        if visible:
+            self._comp_rect = self._companion_area()
+            dirty = dirty.united(self._comp_rect)
+        for s in self._shapes:
+            if s.kind == "ripple":
+                c = self._pt(s.x, s.y)
+                dirty = dirty.united(QRectF(c.x() - 40, c.y() - 40, 80, 80))
+        if self._glow and now - self._glow_t0 < GLOW_FADE + 0.05:
             self.update()
+        elif not dirty.isEmpty():
+            self.update(dirty.toAlignedRect())
 
     def _pt(self, x: float, y: float) -> QPointF:
         g = self.geometry()
@@ -236,9 +307,9 @@ class DrawLayer(QWidget):
 
     def _paint_glow(self, p: QPainter, now: float) -> None:
         """A soft, slowly shifting orange→amber→pink border around the screen."""
-        fade_in = min(1.0, (now - self._glow_t0) / 0.35)
+        fade_in = min(1.0, (now - self._glow_t0) / GLOW_FADE)
         w, h = self.width(), self.height()
-        shift = (now * 0.25) % 1.0
+        shift = 0.0  # static once faded in: re-painting a full-screen glow every frame cost a lot of CPU
         for i in range(GLOW_WIDTH, 0, -1):
             alpha = int(fade_in * 150 * (i / GLOW_WIDTH) ** 2)
             grad = QLinearGradient(0, 0, w, h)
