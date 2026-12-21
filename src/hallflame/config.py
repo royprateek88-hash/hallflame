@@ -39,6 +39,24 @@ def load_env_files() -> None:
     for path in env_candidates():
         if path.is_file():
             load_dotenv(path, override=False)
+    fix_ssl_env()
+
+
+def fix_ssl_env() -> list[str]:
+    """Drop SSL certificate variables that point at files/folders that don't exist. Other software (old
+    Python/Anaconda/Postgres installs, corporate tools) sometimes leaves SSL_CERT_FILE set to a deleted path,
+    which makes the Gemini client crash at start; without them it uses the bundled certifi certificates."""
+    import logging
+
+    dropped = []
+    for name, ok in (("SSL_CERT_FILE", os.path.isfile), ("SSL_CERT_DIR", os.path.isdir),
+                     ("REQUESTS_CA_BUNDLE", os.path.isfile), ("CURL_CA_BUNDLE", os.path.isfile)):
+        value = os.environ.get(name)
+        if value is not None and not (value.strip() and ok(value.strip())):
+            os.environ.pop(name)
+            dropped.append(name)
+            logging.getLogger(__name__).warning("ignoring %s: %r doesn't exist", name, value)
+    return dropped
 
 
 def env_candidates() -> list[Path]:

@@ -36,3 +36,16 @@ def test_every_provider_maps_to_a_planner_setting():
 
     allowed = {"auto", "groq", "nvidia", "openrouter", "gemini", "claude", "openai", "ollama"}
     assert {settings_for(p.id)["HALLFLAME_PLANNER"] for p in PROVIDERS} <= allowed
+
+
+def test_broken_ssl_cert_variables_are_ignored(monkeypatch, tmp_path):
+    from hallflame.config import fix_ssl_env
+
+    good = tmp_path / "ca.pem"
+    good.write_text("x")
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "nope"))
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(good))
+    assert sorted(fix_ssl_env()) == ["SSL_CERT_DIR", "SSL_CERT_FILE"]
+    import os
+    assert "SSL_CERT_FILE" not in os.environ and os.environ["REQUESTS_CA_BUNDLE"] == str(good)
