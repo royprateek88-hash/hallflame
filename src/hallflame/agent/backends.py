@@ -109,10 +109,29 @@ class GeminiBackend:
         return out
 
     async def next_actions(self, history: list[Turn]) -> Turn:
+        """Ask the planner, falling back through the models. When every model is briefly overloaded (503/500/
+        504/timeouts, which Google says are usually temporary spikes), wait and go round again instead of failing
+        the task; quota errors (429) are not retried."""
+        contents = self._contents(history)
+        for wait in (*BUSY_RETRY_WAITS, None):
+            try:
+                return await self._round(contents)
+            except _AllBusy as exc:
+                if wait is None or not exc.transient:
+                    raise RuntimeError(f"all planner models are busy right now ({exc.last})") from None
+                log.warning("all planner models busy; retrying in %.1fs", wait)
+                await asyncio.sleep(wait)
+                now = time.monotonic()  # transient cooldowns are pointless now: try every model again
+                for m, until in list(self._cooldown.items()):
+                    if until - now <= COOLDOWN:
+                        self._cooldown.pop(m)
+        raise AssertionError("unreachable")
+
+    async def _round(self, contents) -> Turn:
         from google.genai import errors
 
-        contents = self._contents(history)
         last: Exception | None = None
+        transient = False
         now = time.monotonic()
         candidates = [m for m in self.models if self._cooldown.get(m, 0) <= now] or self.models[-1:]
         for model in candidates:
@@ -121,7 +140,7 @@ class GeminiBackend:
                     resp = await asyncio.wait_for(self.client.aio.models.generate_content(
                         model=model, contents=contents, config=self.config), timeout=REQUEST_TIMEOUT)
                 except asyncio.TimeoutError as exc:
-                    last = exc
+                    last, transient = exc, True
                     self._cooldown[model] = time.monotonic() + COOLDOWN
                     log.warning("planner %s timed out", model)
                     continue
@@ -134,6 +153,7 @@ class GeminiBackend:
                     if exc.code not in (429, 500, 503, 504):
                         raise
                     # 429 = quota used up: that won't fix itself in seconds, so skip the model for longer
+                    transient = transient or exc.code != 429
                     self._cooldown[model] = time.monotonic() + (QUOTA_COOLDOWN if exc.code == 429 else COOLDOWN)
                     log.warning("planner %s busy (%s)", model, exc.code)
                     continue
@@ -146,7 +166,16 @@ class GeminiBackend:
                                   dict(p.function_call.args or {}))
                          for p in cand.content.parts or [] if p.function_call]
                 return Turn(role="model", tool_calls=calls, raw=cand.content)
-        raise RuntimeError(f"all planner models are busy right now ({last})")
+        raise _AllBusy(last, transient)
+
+
+class _AllBusy(Exception):
+    def __init__(self, last: Exception | None, transient: bool):
+        super().__init__(str(last))
+        self.last, self.transient = last, transient
+
+
+BUSY_RETRY_WAITS = (1.5, 4.0)  # seconds between full rounds when every model is overloaded
 
 
 # ---------------------------------------------------------------- Claude

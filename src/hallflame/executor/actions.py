@@ -281,6 +281,14 @@ def find_running(name: str) -> tuple[int, str] | None:
     return None
 
 
+CONSOLE_PROCS = ("cmd.exe", "conhost.exe", "openconsole.exe", "windowsterminal.exe", "powershell.exe", "pwsh.exe")
+
+
+def _is_console(hwnd: int) -> bool:
+    """A console / terminal window: never the app we just launched (unless the user asked for a terminal)."""
+    return win32.process_name(hwnd) in CONSOLE_PROCS or win32.class_name(hwnd) == "ConsoleWindowClass"
+
+
 def open_app(name: str, new_window: bool = False) -> str:
     """Switch to the app if it's already open (like a person would); launch it otherwise."""
     if not new_window:
@@ -290,11 +298,16 @@ def open_app(name: str, new_window: bool = False) -> str:
             return (f'"{found[1]}" was already open — switched to it' if ok
                     else f'"{found[1]}" is already open, but Windows refused to bring it to the front')
     before = {h for h, _t in win32.list_windows()}
+    wants_console = name.strip().lower().removesuffix(".exe") in ("cmd", "powershell", "pwsh", "terminal", "wt",
+                                                                  "windows terminal", "command prompt")
     # 'start' resolves App Paths and Start-menu registered names (notepad, explorer, ms-settings:).
-    subprocess.Popen(["cmd", "/c", "start", "", name], shell=False)
+    # CREATE_NO_WINDOW: without it the windowed .exe flashes a console (Terminal) for `cmd`, and that console
+    # was then mistaken for the app's new window (and typed into).
+    subprocess.Popen(["cmd", "/c", "start", "", name], shell=False,
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for _ in range(20):  # up to ~3s for a window to appear
         time.sleep(0.15)
-        new = [t for h, t in win32.list_windows() if h not in before]
+        new = [t for h, t in win32.list_windows() if h not in before and (wants_console or not _is_console(h))]
         if new:
             return f'opened {name}: new window "{new[0]}"'
     return f"launched {name}; no new window yet (it may reuse an existing window or still be loading)"

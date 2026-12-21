@@ -26,6 +26,44 @@ def _setup_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s", handlers=handlers)
     for noisy in ("httpx", "google_genai", "google_genai.models", "comtypes", "websockets"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    _capture_crashes(log_dir)
+
+
+_crash_file = None  # kept open for faulthandler
+
+
+def _capture_crashes(log_dir) -> None:
+    """Make every way hallflame can die leave a trace in the logs folder: native crashes (faulthandler writes
+    the Python stack of every thread to crash.log), uncaught exceptions on any thread, and Qt fatal messages."""
+    import faulthandler
+    import threading
+
+    global _crash_file
+    try:
+        _crash_file = open(log_dir / "crash.log", "a", encoding="utf-8")  # noqa: SIM115
+        faulthandler.enable(file=_crash_file, all_threads=True)
+    except OSError:
+        pass
+    log = logging.getLogger("hallflame.crash")
+    sys.excepthook = lambda t, v, tb: log.critical("uncaught exception", exc_info=(t, v, tb))
+    threading.excepthook = lambda a: log.critical("uncaught exception in thread %s", a.thread and a.thread.name,
+                                                  exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+    try:
+        from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+
+        qt_log = logging.getLogger("hallflame.qt")
+
+        def qt_message(mode, _context, message) -> None:
+            if "SetProcessDpiAwarenessContext" in message:
+                return  # expected: hallflame sets DPI awareness itself before Qt starts
+            if mode in (QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
+                qt_log.critical("%s", message)
+            elif mode == QtMsgType.QtWarningMsg:
+                qt_log.warning("%s", message)
+
+        qInstallMessageHandler(qt_message)
+    except Exception:  # noqa: BLE001 - logging must never stop the app starting
+        pass
 
 
 def main() -> None:

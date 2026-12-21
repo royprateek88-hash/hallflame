@@ -24,8 +24,9 @@ def test_flight_arcs_up_screen_and_lands_on_target():
 
 
 def test_flight_timing_and_easing():
-    assert flight_duration(10) == 0.28          # short hop floor
-    assert flight_duration(100_000) == 0.62     # across-the-screen cap
+    assert flight_duration(10) == pytest.approx(0.14)   # short hop floor
+    assert flight_duration(100_000) == 0.34             # across-the-screen cap
+    assert flight_duration(1200) == pytest.approx(0.32)  # no slower than the old straight glide
     assert arc_lift(100) == pytest.approx(18)
     assert arc_lift(10_000) == 90
     assert ease_in_out_cubic(0) == 0

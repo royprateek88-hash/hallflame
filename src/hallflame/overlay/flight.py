@@ -1,6 +1,6 @@
 """The companion cursor's flight path: a quadratic Bezier that arcs up-screen to the target.
 
-The real Windows cursor rides this path, so flights stay snappy (0.28–0.62 s) even though
+The real Windows cursor rides this path, so flights stay snappy (0.14–0.34 s) even though
 they read as flying, not gliding. Pure math, no Qt, unit tested.
 """
 
@@ -26,7 +26,8 @@ def arc_lift(distance: float) -> float:
 
 def flight_duration(distance: float) -> float:
     """Seconds for a flight: a short hop is quick, across the screen still feels like flying."""
-    return min(max(distance / 2600.0, 0.28), 0.62)
+    # same pace as the old straight glide (0.12-0.32 s): the arc should read as flying, not cost time
+    return min(max(0.12 + distance / 6000.0, 0.14), 0.34)
 
 
 @dataclass(frozen=True)
