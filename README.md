@@ -146,7 +146,9 @@ packaging/     PyInstaller build
 - **Softer glass.** A little less opaque, a frosted white instead of pure white, and rounder corners.
 - **Soul.** One place for hallflame's emotion and personality spec (tone, temperament, how it reacts).
 - **Skills.** Teach hallflame how *you* do a task ("when I say invoice, open this sheet and…") and it reuses that.
-- **Memory.** Remembers everything you teach it, past conversations, and anything you ask it to remember. Stored locally, and you can view and delete it.
+- **Memory.** Remembers your preferences, past tasks, everything you teach it, past conversations, and anything you ask it to remember. Stored locally, and you can view and delete it.
+- **Reminders and proactive notifications.** Time-, repeat- and app-triggered reminders, deadline warnings, and opt-in nudges based on your habits. A nudge always asks; it never acts on its own.
+- **Live research through the browser.** Current facts (hours, prices, locations, availability) and multi-step research in your real Chrome, with sources and an "as of" time on every answer.
 
 Later: acting mid-sentence, an action-speed setting, full multi-monitor video, a review countdown before sending.
 

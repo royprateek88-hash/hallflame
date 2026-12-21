@@ -1,8 +1,9 @@
 # hallflame v2 milestone (plan, not built yet)
 
-Seven work items. Each one has the goal, the behaviour, where it lives in the code, and how we'll know it's done.
+Nine work items. Each one has the goal, the behaviour, where it lives in the code, and how we'll know it's done.
 Order: **UI feedback first** (1 → 4, they share the flame and the glass), then **Soul → Skills → Memory** (each
-builds on the one before).
+builds on the one before), then **Research → Reminders** (both lean on Memory). Items 7–9 together make
+hallflame a *proactive* assistant; see [Integration](#integration-the-proactive-assistant).
 
 | # | Item | Area | Source |
 |---|------|------|--------|
@@ -12,7 +13,9 @@ builds on the one before).
 | 4 | Softer glass: less opacity, frosted white, rounder corners | UI | Roy |
 | 5 | Soul: emotion and personality spec | brain | Roy |
 | 6 | Skills: teach hallflame how to do a task | brain | Roy |
-| 7 | Memory: remembers what you teach, conversations, things to remember | brain | Roy |
+| 7 | Memory: preferences, past task history, what you teach, conversations | brain | Roy |
+| 8 | Reminders and proactive notifications | brain + UI | Roy |
+| 9 | Live information and research through the browser | brain + actions | Roy |
 
 ---
 
@@ -125,13 +128,21 @@ brittle (exact clicks) and can't be taught in words.
 **Done when:** a skill taught by voice is used on a later run after a restart, and a corrected skill
 ("no, use the other profile") is updated, not duplicated.
 
-## 7. Memory
+## 7. Memory (preferences and past task history)
 
-**Goal:** remember everything you teach, what you've asked before, and anything you say to remember.
+**Goal:** remember everything you teach, what you've asked before, how you like things done, and anything you
+say to remember, so context carries across sessions and support gets personal.
 
 **Layers**
 - **Facts** ("remember my manager is Asha", "my notes folder is D:\notes"): `memory/facts.jsonl`, each with a
   source, time and an id.
+- **Preferences:** explicit ("always use the Work Chrome profile", "I prefer Google Docs over Word") and
+  learned, when the same choice comes up three or more times. Learned ones are confirmed once by voice
+  before they're saved. Stored in `memory/preferences.json` and applied by the planner before it asks you.
+- **Task history:** every task hallflame ran, with the request, the app, the steps taken, the outcome
+  (done / failed / cancelled), the time taken and any correction you gave. Stored in
+  `memory/tasks.jsonl`. It powers "do what you did yesterday for the report", avoids repeating a step that
+  failed last time, and feeds Skills (item 6) and Reminders (item 8).
 - **Conversation log:** every session's user turns, tool actions and results, summarised at session end into
   `memory/sessions/<date>.md`. Raw transcripts stay local and are never sent anywhere except to the model
   you chose.
@@ -145,7 +156,87 @@ brittle (exact clicks) and can't be taught in words.
 Password fields and approval-gated content are never stored.
 
 **Done when:** a fact told in one session is used correctly in a later session after a restart, "forget it"
-removes it, and nothing from password fields ever reaches the memory files (a test covers it).
+removes it, a stated preference changes the planner's choice without being asked again, "what did I ask you to
+do yesterday" is answered from task history, and nothing from password fields ever reaches the memory files (a
+test covers it).
+
+## 8. Reminders and proactive notifications
+
+**Goal:** hallflame keeps an eye on your tasks and deadlines and speaks up on its own, at the right moment,
+without being asked each time.
+
+**Behaviour**
+- *Explicit reminders:* "remind me at 5 to call the bank", "every Monday at 9 open the sales sheet",
+  "remind me when I open Excel to update the totals". Time-, repeat- and app-triggered.
+- *Deadlines:* tasks and due dates from what you tell it ("the report is due Friday") and, opt-in only, from
+  sources you connect later (Outlook / Google Calendar, a to-do file). It warns ahead (for example a day
+  before and an hour before).
+- *Proactive, context-aware nudges* (opt-in, rate-limited to at most a few a day): built from Memory (item 7),
+  such as "you usually send the timesheet on Friday afternoons; want me to open it?" or "the download you
+  asked about finished". A nudge always *asks*; it never acts on its own. Anything that sends, deletes or
+  buys still goes through the approval gate.
+- *How it shows up:* the flame glows and a small card appears under the pill with the reminder and
+  **Do it / Snooze / Dismiss**, plus a Windows toast if the pill is hidden. It speaks only if you set
+  `talk` to brief or chatty, or the reminder is marked urgent. It's quiet during full-screen apps, games
+  and presentations, and when Focus Assist / Do Not Disturb is on.
+- *Manage by voice:* "what are my reminders", "snooze that an hour", "stop reminding me about X".
+
+**Where:** new `agent/reminders.py` (store in `%APPDATA%\hallflame\reminders.json`, scheduler on the asyncio
+loop, app-open trigger from the foreground-window hook), voice tools `set_reminder / list_reminders /
+cancel_reminder`, and a notification card in `overlay/`. A reminder that fires while hallflame is closed is
+shown at the next start ("missed while you were away"); a background service is out of scope for v2.
+
+**Done when:** a timed reminder fires within 5 s of its time after a restart in between, an app-triggered one
+fires when the app opens, snooze and dismiss work by voice and by click, proactive nudges are off by
+default and capped when on, and nothing fires during a full-screen app.
+
+## 9. Live information and research through the browser
+
+**Goal:** answer questions that need current facts (opening hours, prices, store locations, availability,
+news, exchange rates) and do multi-step research, using the real browser so you can watch it.
+
+**Behaviour**
+- *Quick lookups:* "what time does the nearest electronics store close today?" → search, open the best source, read the
+  answer back in one line and leave the page open.
+- *Research tasks:* "find the three cheapest 27-inch 4K monitors in stock near me" or "compare plans on these
+  two sites". A research loop runs search → open results → extract → cross-check two sources →
+  summarise, with a visible plan and progress in the pill. Results go into a short table card or a
+  Notepad / Docs note if you ask.
+- *Sources always shown:* every answer names where it came from; conflicting sources are reported, not hidden.
+  Each answer says how current it is (the "as of" time).
+- *Uses your Chrome* (`executor/chrome.py`) in a separate tab, never closing your tabs. Logged-in pages are
+  read only when the request needs them. Forms, purchases and sign-ins stop for approval (existing gate).
+- *Fast path:* a text-only fetch for simple pages when you don't need to watch, if it's allowed in settings.
+
+**Where:** new `agent/research.py` (research loop + citation tracking) on top of the planner; page text already
+comes from Chromium UIA (`perception/uia.py`). Voice tool `research(question, depth=quick|deep)`.
+
+**Done when:** five benchmark questions with known current answers (hours, price, address, rate, a news fact)
+are answered correctly with a source each, a deep research run finishes in under 2 minutes with at least 2
+sources per claim, and no purchase or form submit happens without approval.
+
+---
+
+## Integration: the proactive assistant
+
+Memory, Research and Reminders are one loop, not three features:
+
+```
+ you / your screen ─▶ Memory (preferences, task history, facts) ─▶ Reminders & nudges ─▶ you decide
+         ▲                         ▲                                     │
+         └──── Research (live web) ┴──────── results saved as history ◀──┘
+```
+
+- **Memory → Reminders:** deadlines and habits in memory are what reminders and nudges are built from.
+- **Research → Memory:** what it found (with sources and dates) is saved, so a follow-up ("is it still that
+  price?") re-checks instead of starting over, and stale facts are refreshed, not trusted.
+- **Reminders → Research:** a reminder can carry a task ("at 6, check if the order shipped"), run when you
+  accept it.
+- **Soul (item 5)** decides tone and how chatty nudges are; **Skills (item 6)** say *how* to do a task a
+  reminder offers.
+- **Guardrails stay in code:** proactive never means autonomous for risky actions. Sending, deleting, buying
+  and anything with a password always ask, whatever memory or a skill says. Everything is stored locally, and
+  you can view and delete it.
 
 ---
 
