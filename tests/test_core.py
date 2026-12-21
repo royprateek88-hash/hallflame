@@ -157,3 +157,13 @@ def test_single_esc_hushes_double_esc_cancels():
     assert fired == ["you pressed Esc twice"]
     w.handle_esc(injected=True)
     assert len(hushed) == 2, "hallflame's own key presses are ignored"
+
+
+def test_chat_is_not_a_screen_task():
+    from hallflame.agent.assistant import is_chat_only
+
+    for chat in ("chat with user", "Chat with the user.", "talk to me", "respond to the user", "say hi", "greet"):
+        assert is_chat_only(chat), chat
+    for work in ("open notepad and chat about cats", "reply to the last email", "type hello in chat",
+                 "talk to Asha on WhatsApp", "respond to the Teams message"):
+        assert not is_chat_only(work), work

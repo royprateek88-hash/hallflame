@@ -6,6 +6,8 @@ or follow-ups); the rest answer immediately.
 
 from __future__ import annotations
 
+import re
+
 import asyncio
 import logging
 from typing import Awaitable, Callable
@@ -19,6 +21,16 @@ from hallflame.agent.workflows import Recorder, Store, replay
 log = logging.getLogger(__name__)
 
 Reply = Callable[[str], Awaitable[None]]
+
+
+_CHAT_ONLY = re.compile(
+    r"^\s*(just\s+)?(chat|talk|converse|respond|reply|greet|small talk|say (hi|hello))"
+    r"(\s+(with|to)\s+(the\s+)?(user|me|them|him|her))?\s*[.!]?\s*$", re.IGNORECASE)
+
+
+def is_chat_only(task: str) -> bool:
+    """A "task" that's really just conversation (no app, no screen work)."""
+    return bool(_CHAT_ONLY.match(task or ""))
 
 
 class Assistant:
@@ -148,6 +160,10 @@ class Assistant:
 
     async def _do_task(self, task: str, mode: str) -> str:
         log.info("do_task (%s): %s", mode, task)
+        if is_chat_only(task):
+            # The voice model sometimes hands plain conversation to the task brain ("chat with user"); that
+            # started a screen task that grabbed windows for nothing. Talk instead.
+            return "not started: that's conversation, not PC work. Just answer the user by voice."
         return await self.planner.run(task, mode=mode)
 
     async def _run_workflow(self, name: str) -> str:

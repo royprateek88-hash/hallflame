@@ -30,6 +30,7 @@ def _init_com() -> None:
 
     screen.make_dpi_aware()
     _com_guards.append(auto.UIAutomationInitializerInThread())
+    uia.set_timeouts()  # a frozen app can't stall hallflame for ~20 s per call
 
 
 class Observation:

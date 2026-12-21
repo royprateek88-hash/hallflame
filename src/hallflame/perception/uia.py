@@ -65,6 +65,33 @@ class Snapshot:
         return "\n".join(lines)
 
 
+CUIAUTOMATION8 = "{e22ad333-b25f-460c-83d0-0581107395c9}"
+CONNECTION_TIMEOUT_MS = 1500   # Windows' default is ~2 s
+TRANSACTION_TIMEOUT_MS = 4000  # Windows' default is ~20 s: one frozen app stalled hallflame for 19 s
+
+
+def set_timeouts(connection_ms: int = CONNECTION_TIMEOUT_MS, transaction_ms: int = TRANSACTION_TIMEOUT_MS) -> bool:
+    """Make UI Automation give up quickly on an app that isn't answering, instead of blocking hallflame for
+    ~20 s. The uiautomation library creates the original client (no timeout settings); swap in the newer
+    CUIAutomation8 client, which has them. Returns False (and keeps the old client) if that isn't possible."""
+    import logging
+
+    try:
+        import comtypes.client
+        from uiautomation import uiautomation as u
+
+        client = u._AutomationClient.instance()
+        newer = comtypes.client.CreateObject(CUIAUTOMATION8, interface=client.UIAutomationCore.IUIAutomation2)
+        newer.ConnectionTimeout = connection_ms
+        newer.TransactionTimeout = transaction_ms
+        client.IUIAutomation = newer
+        client.ViewWalker = newer.RawViewWalker
+        return True
+    except Exception as exc:  # noqa: BLE001 - older Windows: keep the default client
+        logging.getLogger(__name__).info("couldn't shorten UI Automation timeouts: %s", exc)
+        return False
+
+
 def _value(ctrl) -> str:
     try:
         if ctrl.ControlTypeName in TEXT_INPUT or ctrl.ControlTypeName == "SliderControl":

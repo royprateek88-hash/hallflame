@@ -394,7 +394,11 @@ class Overlay(QWidget):
         self.input.returnPressed.connect(lambda: self._submit(on_text))
         self.input.hide()
 
-        root = QVBoxLayout(self)
+        # The controls live in their own child widget, always at their natural size and pinned to the pill's
+        # left edge. While the pill grows or shrinks they ride that edge and get revealed / covered, instead of
+        # being squeezed into a pill that's still the old size.
+        self.content = QWidget(self)
+        root = QVBoxLayout(self.content)
         root.setContentsMargins(6, 4, 6, 4)
         root.setSpacing(5)
         root.addLayout(row)
@@ -510,8 +514,9 @@ class Overlay(QWidget):
         self._fade(self.kbd, show)
         self._fade(self.stop, self._busy)
         self.text.setFixedWidth(0 if self.text.isHidden() else 260)
-        self.layout().activate()
-        target = self.sizeHint()  # (adjustSize() would keep Qt's minimum top-level width)
+        self.content.layout().activate()
+        target = self.content.sizeHint()
+        self.content.setGeometry(0, 0, target.width(), target.height())
         if not self.isVisible() or self.size() == target:
             self._apply_size(target)
             return
@@ -521,9 +526,23 @@ class Overlay(QWidget):
         self._size_anim.setEndValue(target)
         self._size_anim.start()
 
+    def sizeHint(self):  # noqa: N802
+        return self.content.sizeHint()
+
     def _apply_size(self, size) -> None:
-        self.setFixedSize(size)
-        self._reanchor()
+        """Resize (and keep it centred) in ONE geometry change: resizing then moving separately made the
+        pill jitter sideways on every animation frame."""
+        from PySide6.QtCore import QRect
+
+        w, h = size.width(), size.height()
+        if self._anchored:
+            screen = QApplication.primaryScreen().availableGeometry()
+            x, y = screen.center().x() - w // 2, screen.top() + 12
+        else:
+            x, y = self.x(), self.y()
+        self.setMinimumSize(1, 1)
+        self.setMaximumSize(16777215, 16777215)
+        self.setGeometry(QRect(x, y, w, h))
         self._update_region()
 
     def _update_region(self) -> None:
@@ -604,12 +623,12 @@ class Overlay(QWidget):
                     continue
                 img = frost(shot, pad, BACKDROP_FROST)
                 img.setDevicePixelRatio(dpr)
-                self.backdrop_ready.emit(img)
+                self.backdrop_ready.emit((img, x / dpr, y / dpr))  # + where on screen it came from
 
         threading.Thread(target=loop, daemon=True, name="backdrop").start()
 
-    def _set_backdrop(self, img) -> None:
-        self._backdrop = img
+    def _set_backdrop(self, shot) -> None:
+        self._backdrop = shot  # (image, screen x, screen y) in logical px
         self.update()
 
     def _fade(self, widget, show: bool) -> None:
@@ -638,8 +657,7 @@ class Overlay(QWidget):
     def _reanchor(self) -> None:
         if not self._anchored:
             return
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.move(screen.center().x() - self.width() // 2, screen.top() + 12)  # top-center, like Skydive
+        self._apply_size(self.size())  # top-center, like Skydive
 
     def _toggle_input(self) -> None:
         show = not self.input.isVisible()
@@ -670,7 +688,12 @@ class Overlay(QWidget):
             # hallflame's own frosted glass: the blurred screen behind, a warm white veil, a soft sheen
             p.save()
             p.setClipPath(path)
-            p.drawImage(QRectF(self.rect()), self._backdrop)
+            img, sx, sy = self._backdrop
+            # drawn at the screen spot it was captured from, at its own size: while the pill animates, a
+            # stretched blur would visibly warp; newly uncovered edges just show the veil until the next frame
+            p.fillPath(path, QColor(246, 244, 242, 120))
+            g = self.geometry()
+            p.drawImage(QPointF(sx - g.x(), sy - g.y()), img)
             p.restore()
             p.fillPath(path, OWN_TINT)
             sheen = QLinearGradient(rect.topLeft(), rect.bottomLeft())
