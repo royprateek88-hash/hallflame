@@ -19,7 +19,7 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
 
 - 🎙️ **Just talk.** Gemini Live hears you and replies in real time. It starts acting as soon as it understands, and you can interrupt it at any moment: talk over it, press **Esc**, or click the flame.
 - 👀 **It sees what you see.** The active window streams to the voice model as frames, along with a numbered list of clickable elements. Simple and short multi-step requests are done directly, in a few seconds, with no separate planning step.
-- 🖱️ **Real cursor, real input.** The mouse glides visibly to each target, with a ripple where it clicks. Text is pasted exactly, in any language and including emoji, then read back to verify; your clipboard is restored afterwards.
+- 🖱️ **Real cursor, real input.** The mouse flies visibly to each target in a gentle arc, with a little faceted shard riding its tip, sparks trailing while it flies, a state pill while it works (Working / Waiting for you / Done), and a ripple where it clicks. Text is pasted exactly, in any language and including emoji, then read back to verify; your clipboard is restored afterwards.
 - 🧠 **A task brain for harder jobs.** Forms, searches and multi-step workflows go to a vision planner that works like a careful person: *look → act (several steps at once when it can) → check → repeat*. It keeps a progress log and asks when unsure.
 - 🧭 **Guide mode.** Say *"show me how to…"* and it highlights where to click, waits for you to do it, checks, then shows the next step.
 - 🔁 **Routines.** Say *"save that as morning setup"* after a task, then later *"run morning setup"* to replay it instantly. If the screen has changed, the planner finishes the job.
@@ -130,7 +130,7 @@ src/hallflame/
   perception/  uia.py (UI Automation) · screen.py (screenshots, DPI)
   executor/    actions.py · win32.py (SendInput, clipboard, windows) · chrome.py
   safety/      gate.py (approvals) · intent.py (no unrequested save/close) · takeover.py (pause, Esc, hotkey)
-  overlay/     window.py (glass flame) · drawings.py (glow, ripple, guide marks) · flame.py · setup.py
+  overlay/     window.py (glass flame) · drawings.py (glow, companion cursor, ripple, guide marks) · cursor.py · flight.py · flame.py · setup.py
 scripts/       benchmarks, previews, icon/header generators
 packaging/     PyInstaller build
 ```

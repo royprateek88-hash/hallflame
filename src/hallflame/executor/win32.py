@@ -378,9 +378,8 @@ def cursor_pos() -> tuple[int, int]:
     return pt.x, pt.y
 
 
-GLIDE_MIN, GLIDE_MAX = 0.12, 0.32  # seconds: short hops are quick, long trips take a little longer
 GLIDE_HZ = 240                      # cursor updates per second (smooth on 60-240 Hz displays)
-on_cursor_move = None  # optional callback(x, y) — the overlay draws a halo that follows the cursor
+on_cursor_move = None  # optional callback(x, y) — the shard companion rides the cursor
 
 _winmm = ctypes.WinDLL("winmm")
 
@@ -396,18 +395,24 @@ def _precise_sleep(until: float) -> None:
 
 
 def glide_to(x: int, y: int, seconds: float | None = None, on_move=None) -> None:
-    """Move the real cursor smoothly so you can see where hallflame is going.
+    """Fly the real cursor to the target so you can see where hallflame is going.
 
-    Time-based (not step-based) with a smooth ease-in-out curve and a high-resolution timer, so the
-    motion is fluid instead of jumping in 15 ms ticks.
+    The path arcs up-screen (overlay/flight.py) with an ease-in-out
+    cubic, time-based on a high-resolution timer so the motion is fluid instead of jumping in
+    15 ms ticks. The shard's point rides the cursor the whole way.
     """
+    from hallflame.overlay.flight import Flight, ease_in_out_cubic
+
     sx, sy = cursor_pos()
     dist = math.hypot(x - sx, y - sy)
     if dist < 2:
         move_to(x, y)
+        for cb in (on_move, on_cursor_move):
+            if cb:
+                cb(x, y)
         return
-    if seconds is None:  # ~0.12 s for a short hop, up to ~0.32 s across the screen
-        seconds = min(GLIDE_MAX, GLIDE_MIN + dist / 6000)
+    flight = Flight.plan((sx, sy), (x, y), seconds=seconds)
+    seconds = flight.duration
     _winmm.timeBeginPeriod(1)
     try:
         start = time.perf_counter()
@@ -415,11 +420,11 @@ def glide_to(x: int, y: int, seconds: float | None = None, on_move=None) -> None
         n = 0
         while True:
             t = min(1.0, (time.perf_counter() - start) / seconds)
-            e = t * t * (3 - 2 * t) if t < 1 else 1.0  # smoothstep: gentle start and stop
-            px, py = round(sx + (x - sx) * e), round(sy + (y - sy) * e)
+            fx, fy = flight.point(ease_in_out_cubic(t))
+            px, py = round(fx), round(fy)
             move_to(px, py)
             n += 1
-            if n % 4 == 0 or t >= 1:  # the halo doesn't need every sub-frame
+            if n % 4 == 0 or t >= 1:  # the companion doesn't need every sub-frame
                 for cb in (on_move, on_cursor_move):
                     if cb:
                         cb(px, py)

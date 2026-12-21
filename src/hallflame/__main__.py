@@ -69,15 +69,21 @@ def main() -> None:
         fut = loop.create_future()
         pending["approval"] = fut
         overlay.approval_requested.emit(reason)
+        drawings.companion_changed.emit("approval", "")  # amber shard, paused at the target
         return await fut
 
     def decide(ok: bool) -> None:
         fut = pending.pop("approval", None)
         if fut and not fut.done():
+            drawings.companion_changed.emit("working", "")
             loop.call_soon_threadsafe(fut.set_result, ok)
 
-    status = lambda text: overlay.status_changed.emit(text)  # noqa: E731
     drawings = DrawLayer()
+
+    def status(text: str) -> None:
+        overlay.status_changed.emit(text)
+        drawings.status_changed.emit(text)  # errors/stops turn the companion pink
+
     from hallflame.executor import win32
 
     win32.on_cursor_move = lambda x, y: drawings.cursor_moved.emit(float(x), float(y))
@@ -85,6 +91,8 @@ def main() -> None:
     def on_agent_state(s: str) -> None:
         overlay.state_changed.emit(s)
         drawings.glow_changed.emit(s == "working")  # edge glow while hallflame is in control
+        # shard companion: Working while driving, Done check when the task lands
+        drawings.companion_changed.emit("working" if s == "working" else "idle", "")
 
     agent = Agent(ask_approval, status, speed=settings.speed, draw=drawings.shapes_changed.emit,
                   on_state=on_agent_state,
@@ -151,10 +159,12 @@ def main() -> None:
 
     def pause() -> None:  # you grabbed the mouse: hold on until you let go
         agent.paused.set()
+        drawings.companion_changed.emit("paused", "")  # amber shard, still
         status("Paused — you have the mouse")
 
     def unpause() -> None:
         agent.paused.clear()
+        drawings.companion_changed.emit("working", "")
 
     def toggle_mic() -> None:  # Ctrl+Alt+Space
         overlay.mic.toggled.emit(not voice.muted)
