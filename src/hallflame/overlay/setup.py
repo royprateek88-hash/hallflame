@@ -149,9 +149,13 @@ class KeyDialog(QDialog):
         self.go.clicked.connect(self.accept)
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
+        # Enter means "go" and nothing else: QDialog clicks the default button only while it's enabled.
+        # Without this, the first auto-default button (the "Get a key" link) caught Enter and opened a browser.
+        self.go.setDefault(True)
+        for b in (get, self.brain_get, cancel):
+            b.setAutoDefault(False)
         for edit in (self.key, self.brain_key, self.model, self.base):
             edit.textChanged.connect(self._refresh)
-            edit.returnPressed.connect(lambda: self.go.isEnabled() and self.accept())
         self.combo.currentIndexChanged.connect(self._refresh)
 
         buttons = QHBoxLayout()

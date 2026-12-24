@@ -7,13 +7,18 @@ Robustness:
   result can't go back as a tool response (cancelled / reconnected meanwhile), it's told to the model
   as a short text update instead, so you still hear the outcome.
 - Long tasks are NON_BLOCKING tools: the model keeps listening and talking while they run.
+- Tool calls run on a per-session worker, never inside the receive loop: audio, interruptions and
+  cancellations keep flowing while a command runs, and a call the server withdrew before it started
+  is skipped instead of run.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from collections import deque
 
 import numpy as np
 from google import genai
@@ -30,6 +35,20 @@ log = logging.getLogger(__name__)
 
 IN_RATE, OUT_RATE, CHUNK = 16_000, 24_000, 1_600  # 100 ms mic chunks
 RECONNECT_DELAYS = (0.5, 1, 2, 5, 10)
+MIC_MAX_AGE = 2.0        # s: older mic audio (queued while reconnecting) is stale — don't replay it
+SCREEN_LIST = "Screen now (numbers for click_mark)"  # (screenfeed.look_now)
+UPDATE_MAX_AGE = 180.0   # s: task results older than this aren't replayed after a reconnect
+REPEAT_WINDOW = 2.5      # s: re-issuing a call the server cancelled after it ran gets "already done"
+TURN_MAX = 30.0          # s: a model turn with no end in sight stops blocking the screen feed
+INLINE_TOOLS = {"stop_task", "add_to_task"}  # only set flags: never queue them behind a running command
+
+
+def _call_key(name: str, args: dict) -> str:
+    return name + repr(sorted((k, str(v)) for k, v in args.items() if k != "said"))
+
+
+_WORD = re.compile(r"\w+")
+NOT_RUN = ("cancelled", "stopped", "already done", "error", "denied", "blocked", "paused", "not typed")
 
 
 def is_bad_key(exc: Exception) -> bool:
@@ -62,7 +81,10 @@ class LiveVoice:
         # Skydive-style: the voice model watches the active window and can act on it directly
         self.feed = ScreenFeed(assistant.agent, settings.screen_feed)
         assistant.on_action = self.feed.poke
+        assistant.look_after = self.feed.look_now  # the fresh screen goes back inside the tool response
         assistant.shown = lambda: self.feed.shown
+        self.feed.busy = lambda: assistant.active > 0 or assistant.busy or bool(self._pending_calls)
+        self.feed.can_talk = self._can_talk
         self._on_caption = on_caption          # text for the bar's second line
         self._on_level = on_level              # mic loudness 0..1 (animates the flame)
         self._on_voice_state = on_voice_state  # "listening" | "speaking"
@@ -79,7 +101,24 @@ class LiveVoice:
         self._session = None
         self._resume_handle: str | None = None
         self._cancelled: set[str] = set()
-        self._mic_q: asyncio.Queue[bytes] | None = None
+        self._pending_calls: set[str] = set()        # tool call ids not answered yet
+        self._calls: asyncio.Queue | None = None     # this session's tool calls, run one by one
+        self._turn_at: float | None = None           # when the model's current turn started (None = idle)
+        self._ran: dict[str, tuple[str, float, tuple]] = {}    # instant call id → (key, time, _Ran)
+        self._redone: dict[str, tuple[float, tuple]] = {}      # key of a call cancelled after it ran
+        self._utterance = 0         # counts the things you said or typed
+        self._has_words = False     # your words for the current turn have arrived (transcripts can lag)
+        self._call_since_words = False
+        self._unworded = False      # a call came before its words: the next transcript belongs to it
+        self._typed_pending = False  # you typed while a reply was running: its end must not clear your words
+        self._running_call = ""     # id of the instant command running right now
+        self._quiet_until = 0.0     # a task's answer just went out: let the model start on it before updates
+        self._starting_long = False  # a do_task / run_workflow is being started right now
+        self._running_utterance = 0  # the utterance the running instant command belongs to
+        self._pending_updates: list[tuple[float, str]] = []    # results to tell the next session
+        self._said: deque[tuple[float, str]] = deque(maxlen=3)  # the user's last few utterances
+        self._was_task = False
+        self._mic_q: asyncio.Queue[tuple[float, bytes]] | None = None
 
     # ------------------------------------------------------------------ controls (thread-safe)
 
@@ -127,6 +166,7 @@ class LiveVoice:
         with sd.RawInputStream(samplerate=IN_RATE, channels=1, dtype="int16", blocksize=CHUNK,
                                callback=self._mic_callback):
             while True:
+                planned = False
                 try:
                     async with client.aio.live.connect(model=self.settings.live_model,
                                                        config=self._config()) as session:
@@ -142,6 +182,7 @@ class LiveVoice:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - any disconnect → reconnect
+                    planned = str(exc) == "go_away"
                     if self.non_blocking and "behavior" in str(exc).lower():
                         log.warning("model rejected NON_BLOCKING tools; using blocking tools")
                         self.non_blocking = False
@@ -157,25 +198,112 @@ class LiveVoice:
                 if probes.done():  # never let the probe loop die silently
                     probes = asyncio.create_task(self.health.run_probes())
                 delay = RECONNECT_DELAYS[min(attempt, len(RECONNECT_DELAYS) - 1)]
+                if attempt or not planned:  # the ~10 min rotation is routine and takes a second: no notice
+                    self._on_status("Reconnecting…")
                 attempt += 1
-                self._on_status("Reconnecting…")
                 await asyncio.sleep(delay)
 
     async def _run_session(self, session) -> None:
+        # a fresh connection: nothing is pending on it, and no reply is being spoken
+        self._cancelled.clear()
+        self._pending_calls.clear()
+        self._ran.clear()
+        self._redone.clear()
+        self._turn_at = None
+        self._has_words = self._starting_long = self._unworded = self._typed_pending = False
+        self.echo.new_reply()  # a hush just before the drop must not mute replies (and unguard the mic) forever
+        self._calls = calls = asyncio.Queue()
+        await self._flush_updates(session)
+        worker = asyncio.create_task(self._dispatch(session, calls))
         tasks = [asyncio.create_task(c) for c in (self._send_mic(session), self._typed(session),
-                                                  self._receive(session), self.feed.run(session))]
+                                                  self._receive(session), self.feed.run(session),
+                                                  self._tell_updates(session))]
         try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(tasks + [worker], return_when=asyncio.FIRST_COMPLETED)
             for t in done:
                 if t.exception():
                     raise t.exception()
         finally:
             for t in tasks:
                 t.cancel()
+            # Let a command that's already running finish (its result is then told to the next session as
+            # text); calls still queued belong to the dead connection and are dropped.
+            while not calls.empty():
+                if (item := calls.get_nowait()) is None or item[0].id in self._cancelled:
+                    continue
+                args = {k: v for k, v in item[1].items() if k != "said"}
+                log.warning("tool call %s %s dropped: the connection ended before it ran", item[0].id, item[0].name)
+                self._pending_updates.append((time.monotonic(), (
+                    f"(update from hallflame, not the user) {item[0].name} {args} was NOT done: the connection was "
+                    "renewed before it ran. Do it now only if that was just now and the user still wants it.")))
+            calls.put_nowait(None)
+
+    async def _dispatch(self, session, calls: asyncio.Queue) -> None:
+        """Run this session's tool calls one at a time, off the receive loop."""
+        while (item := await calls.get()) is not None:
+            fc, args, heard, recent = item[:4]
+            self._running_utterance = item[4] if len(item) > 4 else self._utterance
+            self._starting_long = fc.name in LONG_TOOLS
+            self._running_call = "" if self._starting_long else fc.id
+            try:
+                await self._run_call(session, fc, args, heard, recent)
+            except Exception:  # noqa: BLE001 - one bad call must not stop the worker
+                log.exception("tool call %s %s failed", fc.id, fc.name)
+            finally:
+                self._starting_long, self._running_call = False, ""
+
+    async def _run_call(self, session, fc, args: dict, heard: str, recent: str) -> None:
+        if fc.id in self._cancelled:  # withdrawn while it waited in the queue: never run it, never answer it
+            self._cancelled.discard(fc.id)
+            self._pending_calls.discard(fc.id)
+            log.info("tool call %s %s skipped: the server cancelled it before it ran", fc.id, fc.name)
+            return
+        reply = self._replier(session, fc)
+        key = _call_key(fc.name, args)
+        prev = self._redone.pop(key, None)
+        if prev is not None and time.monotonic() - prev[0] < REPEAT_WINDOW:
+            said = str(args.get("said", "") or "")
+            if not await self._asked_again(prev[1], said, heard):
+                # The model re-issues a call it saw cancelled, but that one had already run: running it again
+                # minimized/closed the NEXT window (seen live). Say it's done instead.
+                log.info("tool call %s %s not repeated: the cancelled copy already ran", fc.id, fc.name)
+                self._redone[key] = (time.monotonic(), prev[1])  # this copy may be cancelled and re-issued too
+                await reply(f"already done: {prev[1][0]} (it ran before that call was cancelled). Don't repeat it.")
+                return
+        await self.assistant.handle(fc.name, args, reply, heard=heard, recent=recent,
+                                    cancelled=lambda: fc.id in self._cancelled)
+
+    async def _asked_again(self, ran: tuple, said: str, heard: str) -> bool:
+        """You really asked for the same thing twice ("next" … "next"), rather than the model re-issuing a
+        call it saw cancelled. What you said SINCE decides: "please" after "minimize this" is no new request."""
+        _result, utterance, first_said = ran
+        if utterance == self._running_utterance:
+            return False
+        for _ in range(6):  # your words can arrive just after the call they caused
+            if heard or self._has_words:
+                break
+            await asyncio.sleep(0.05)
+        new = set(_WORD.findall((heard or (self._last_words() if self._has_words else "")).lower()))
+        if not new:
+            return False
+        words, first = set(_WORD.findall(said.lower())), set(_WORD.findall(first_said.lower()))
+        if first and words and not first <= words:
+            return True  # other words, so another request
+        return bool(words) and 2 * len(words & new) >= len(words)
+
+    def _last_words(self) -> str:
+        return self._heard.strip() or (self._said[-1][1] if self._said else "")
 
     # ------------------------------------------------------------------ audio in
 
     def _mic_callback(self, indata, _frames, _time, _status) -> None:
+        # The voice state comes from playback, so it ticks even while muted (this stream keeps running).
+        agent = getattr(self.assistant, "agent", None)
+        task = bool(getattr(agent, "task_running", False))
+        if self._was_task and not task:
+            self._voice_state = ""  # the pill showed the task meanwhile: show the voice state again
+        self._was_task = task
+        self._set_voice_state("speaking" if self.player.playing and not self.echo.barged_in else "listening")
         if self.muted or self._loop is None:
             self._on_level(0.0)
             return
@@ -184,21 +312,30 @@ class LiveVoice:
         level = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
         chunk = self.echo.filter(raw, level)
         self._on_level(0.0 if not any(chunk[:64]) and self.echo.speaking else level / 6000.0)
-        self._set_voice_state("speaking" if self.echo.speaking and not self.echo.barged_in else "listening")
+        self._loop.call_soon_threadsafe(self._queue_mic, time.monotonic(), chunk)
 
-        def put():
-            if self._mic_q is not None and not self._mic_q.full():
-                self._mic_q.put_nowait(chunk)
-        self._loop.call_soon_threadsafe(put)
+    def _queue_mic(self, at: float, chunk: bytes) -> None:
+        q = self._mic_q
+        if q is None:
+            return
+        if q.full():  # keep the newest audio: the oldest is what goes stale during a reconnect
+            q.get_nowait()
+        q.put_nowait((at, chunk))
 
     async def _send_mic(self, session) -> None:
         while True:
-            data = await self._mic_q.get()
+            at, data = await self._mic_q.get()
+            if time.monotonic() - at > MIC_MAX_AGE:
+                continue  # said during an outage; replaying it now would act on old words
             await session.send_realtime_input(audio=types.Blob(data=data, mime_type=f"audio/pcm;rate={IN_RATE}"))
 
     async def _typed(self, session) -> None:
         while True:
             text = await self._text_queue.get()
+            self._end_utterance()
+            self._said.append((time.monotonic(), text))
+            self._new_words()
+            self._unworded, self._typed_pending = False, True
             self.assistant.user_words = text
             self._asked_at = time.monotonic()
             await session.send_client_content(
@@ -218,49 +355,170 @@ class LiveVoice:
             log.info("server will close the connection soon (%s); reconnecting early", msg.go_away.time_left)
             raise ConnectionResetError("go_away")
         if msg.tool_call_cancellation and msg.tool_call_cancellation.ids:
-            self._cancelled.update(msg.tool_call_cancellation.ids)
-            log.info("server cancelled tool calls %s", msg.tool_call_cancellation.ids)
+            ids = list(msg.tool_call_cancellation.ids)
+            log.info("server cancelled tool calls %s", ids)
+            for i in ids:
+                if i in self._ran:  # it already ran and was answered: remember it, in case it's re-issued
+                    key, _t, ran = self._ran.pop(i)
+                    self._redone[key] = (time.monotonic(), ran)
+                    if SCREEN_LIST in ran[0]:  # that answer, with its new numbers, never reached the model
+                        self.feed.forget()
+                elif i in self._pending_calls:
+                    self._cancelled.add(i)  # queued or running: skip it / don't answer it
+                    agent = self.assistant.agent
+                    if (i == self._running_call and not self.assistant.busy
+                            and not getattr(agent, "asking", False) and not agent.acting.is_set()):
+                        agent.cancel.set()  # still reading the screen: don't act on a withdrawn request
         if self._asked_at is not None and (msg.data or msg.tool_call or (
                 msg.server_content and msg.server_content.output_transcription)):
             # first sign of an answer: acknowledge, and note how long it took (network health)
             self.health.reply(time.monotonic() - self._asked_at)
             self._asked_at = None
             self._on_ack("received")
-        if msg.data:
-            if not self.player.playing:
-                self.echo.new_reply()
-            if not self.echo.barged_in:
-                self.player.write(msg.data)
         sc = msg.server_content
+        if msg.data or msg.tool_call or (sc and sc.output_transcription):
+            if self._turn_at is None:  # a new turn: an earlier hush (or a click while idle) doesn't mute it
+                self._turn_at = time.monotonic()
+                self._typed_pending = False  # this is the turn that answers it
+                self.echo.new_reply()
+        if msg.data and not self.echo.barged_in:
+            # After a barge-in or Esc the rest of that reply keeps streaming in: it stays dropped until the
+            # turn ends (re-arming as soon as playback went quiet let the cut-off reply resume).
+            self.player.write(msg.data)
         if sc and sc.interrupted:
             self.player.flush()
+            self._turn_at = None
+            self.echo.new_reply()
+            if self._call_since_words:  # those words were acted on; yours for the new turn are still to come
+                self._end_utterance()
+            if not self._typed_pending:
+                self._has_words = bool(self._heard.strip())
         if sc and sc.input_transcription and sc.input_transcription.text:
+            if not self._heard.strip():
+                if not self._unworded:  # (else these are the words of the call that came before them)
+                    self._utterance += 1
+                self._unworded = False
+            self._new_words(count=False)
             self._heard += sc.input_transcription.text
             self._asked_at = time.monotonic()  # (the last words of a request arrive right as you finish)
             self.assistant.user_words = self._heard.strip()
             self._on_caption(f'You: "{self._heard.strip()}"')
         if sc and sc.output_transcription and sc.output_transcription.text:
-            self._heard = ""
+            self._end_utterance()
             self._caption += sc.output_transcription.text
             self._on_caption(f"hallflame: {self._caption.strip()}")
         if sc and sc.turn_complete:
             self._caption = ""
-            self._heard = ""
+            self._end_utterance()
+            self._turn_at = None
+            self._unworded = False
+            if not self._typed_pending:
+                self._has_words = False
             self.echo.new_reply()
         if msg.tool_call:
             for fc in msg.tool_call.function_calls:
-                await self.assistant.handle(fc.name, dict(fc.args or {}), self._replier(session, fc))
+                args = dict(fc.args or {})
+                log.info("tool call %s: %s %s", fc.id, fc.name, args)
+                # Without a transcript for this turn yet, user_words are your PREVIOUS words: don't use them.
+                heard, recent = self.assistant.user_words if self._has_words else "", self._recent_words()
+                self._call_since_words = True
+                if not self._has_words and not self._unworded:
+                    self._utterance += 1  # something you said caused this; its transcript is still to come
+                    self._unworded = True
+                if fc.name in INLINE_TOOLS and not (fc.name == "add_to_task" and self._long_waiting()):
+                    if fc.name == "stop_task":
+                        await self._drop_queued(session, "cancelled: the user said stop")
+                    await self.assistant.handle(fc.name, args, self._replier(session, fc),
+                                                heard=heard, recent=recent)
+                else:
+                    if (getattr(self.assistant.agent, "asking", False) and not self.assistant.busy
+                            and self._running_utterance != self._utterance):
+                        # You asked for something else instead of answering Allow/Deny: drop that question,
+                        # or the new request would wait behind the card.
+                        log.info("a new request replaces the open approval")
+                        self.assistant.agent.cancel.set()
+                    self._pending_calls.add(fc.id)
+                    self._calls.put_nowait((fc, args, heard, recent, self._utterance))
+
+    async def _drop_queued(self, session, result: str) -> None:
+        """'Stop' also means: don't run the commands still waiting in line."""
+        while self._calls is not None and not self._calls.empty():
+            item = self._calls.get_nowait()
+            if item is None:
+                continue
+            fc = item[0]
+            if fc.id in self._cancelled:
+                self._cancelled.discard(fc.id)
+                self._pending_calls.discard(fc.id)
+            else:
+                await self._replier(session, fc)(result)
+
+    def _long_waiting(self) -> bool:
+        """A do_task is queued or starting: an add_to_task right behind it belongs to that one."""
+        queued = list(self._calls._queue) if self._calls is not None else []
+        return self._starting_long or any(i is not None and i[0].name in LONG_TOOLS for i in queued)
+
+    def _new_words(self, count: bool = True) -> None:
+        self._utterance += count
+        self._has_words, self._call_since_words = True, False
+
+    def _can_talk(self) -> bool:
+        """Is it safe to send the model a text message? Client content interrupts the model's turn, and the
+        server then cancels its pending tool calls (which the model re-issues: duplicate actions)."""
+        turn = self._turn_at is not None and time.monotonic() - self._turn_at < TURN_MAX
+        return not self._pending_calls and not turn and time.monotonic() >= self._quiet_until
+
+    def _end_utterance(self) -> None:
+        if self._heard.strip():
+            self._said.append((time.monotonic(), self._heard.strip()))
+        self._heard = ""
+
+    def _recent_words(self, max_age: float = 90.0) -> str:
+        """The user's last few utterances (a request can span turns), one per line, oldest first."""
+        now = time.monotonic()
+        parts = [t for at, t in self._said if now - at < max_age]
+        if self._heard.strip():
+            parts.append(self._heard.strip())
+        return "\n".join(parts)
 
     def _replier(self, session, fc):
         long_running = self.non_blocking and fc.name in LONG_TOOLS
+        args = dict(getattr(fc, "args", None) or {})
+        key, said, utterance = _call_key(fc.name, args), str(args.get("said", "") or ""), getattr(self, "_running_utterance", 0)
+
+        async def tell(result: str) -> None:
+            """The answer can't go back as a tool response: tell it as text."""
+            if fc.name in LONG_TOOLS and result.startswith("cancelled"):
+                return  # you replaced or stopped it: "do_task was cancelled" after the new task's success confused
+            about = str(args.get("task") or args.get("name") or "")[:80] if fc.name in LONG_TOOLS else ""
+            what = f"{fc.name} '{about}'" if about else fc.name
+            await self._announce(f"(update from hallflame, not the user) {what} finished: {result}")
 
         async def reply(result: str) -> None:
             current = self._session
-            if fc.id in self._cancelled or current is not session:
-                # can't answer that call any more (cancelled, or we reconnected) → tell the model as text
+            self._pending_calls.discard(fc.id)
+            ran = not long_running and not result.startswith(NOT_RUN)
+            if fc.id in self._cancelled:
                 self._cancelled.discard(fc.id)
-                await self._announce(f"(update from hallflame, not the user) {fc.name} finished: {result}")
+                if not long_running:
+                    # An instant command the server withdrew while it ran. Never answer it (protocol
+                    # violation), and don't announce it either: a "finished" turn makes the model act again.
+                    if ran:
+                        self._redone[key] = (time.monotonic(), (result, utterance, said))
+                    # the model never got the new element list inside that result: send it separately
+                    self.feed.forget()
+                    log.info("tool call %s %s was cancelled while running (%s); not answered", fc.id, fc.name,
+                             result[:80])
+                    return
+                await tell(result)
                 return
+            if current is not session:  # we reconnected meanwhile → tell the model as text
+                await tell(result)
+                return
+            if ran:
+                now = time.monotonic()
+                self._ran = {i: v for i, v in self._ran.items() if now - v[1] < 10}
+                self._ran[fc.id] = (key, now, (result, utterance, said))
             response = types.FunctionResponse(id=fc.id, name=fc.name, response={"result": result})
             if long_running:
                 # success → SILENT (no "done!" chatter); failures and questions → speak when idle
@@ -269,19 +527,43 @@ class LiveVoice:
                                        else types.FunctionResponseScheduling.WHEN_IDLE)
             try:
                 await session.send_tool_response(function_responses=[response])
+                if long_running:
+                    self._quiet_until = time.monotonic() + 1.5
             except Exception as exc:  # noqa: BLE001
                 log.warning("couldn't send tool response (%s); announcing instead", exc)
-                await self._announce(f"(update from hallflame, not the user) {fc.name} finished: {result}")
+                await tell(result)
         return reply
 
     async def _announce(self, text: str) -> None:
-        if self._session is None:
+        """Tell the model something as a text message. If that would cut into its turn (and its calls), or
+        we're reconnecting, it waits in _pending_updates; never here, because callers must not block: a new
+        request waits for the old task to end, and that task used to wait right here for the new request."""
+        self._pending_updates.append((time.monotonic(), text))
+        if self._session is not None and self._can_talk():
+            await self._flush_updates(self._session)
+        else:
+            log.info("update queued: %s", text[:120])
+
+    async def _tell_updates(self, session) -> None:
+        while True:
+            await asyncio.sleep(0.2)
+            if self._pending_updates and self._can_talk():
+                await self._flush_updates(session)
+
+    async def _flush_updates(self, session) -> None:
+        """Send the waiting updates as one message (not a burst of replies)."""
+        now = time.monotonic()
+        batch, self._pending_updates = self._pending_updates, []
+        fresh = [(at, t) for at, t in batch if now - at < UPDATE_MAX_AGE]
+        if not fresh:
             return
+        text = "\n".join(t if now - at < 10 else f"{t} ({int(now - at)} s ago)" for at, t in fresh)
         try:
-            await self._session.send_client_content(
+            await session.send_client_content(
                 turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
         except Exception as exc:  # noqa: BLE001
-            log.warning("couldn't announce update: %s", exc)
+            log.warning("couldn't send %d update(s) (%s); kept for the next session", len(fresh), exc)
+            self._pending_updates = fresh + self._pending_updates
 
     def _set_voice_state(self, state: str) -> None:
         if state != self._voice_state:

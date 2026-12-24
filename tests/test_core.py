@@ -27,17 +27,17 @@ def test_gate_flags_risky_actions():
 
 def test_tool_names_unique_and_dispatchable():
     from hallflame.agent import core
-    from hallflame.agent.tools import PLANNER_DECLARATIONS, VOICE_DECLARATIONS
+    from hallflame.agent.tools import PLANNER_DECLARATIONS, SYSTEM_NAMES, VOICE_DECLARATIONS
 
     names = [d["name"] for d in PLANNER_DECLARATIONS]
     assert len(names) == len(set(names))
     assert {d["name"] for d in VOICE_DECLARATIONS} == {
         "do_task", "add_to_task", "stop_task", "save_workflow", "run_workflow", "list_workflows",
         "open_app", "close_window", "window_state", "switch_to", "click_mark", "click_on", "type_in", "type_here",
-        "press_keys", "scroll", "open_chrome", "open_url"}
+        "press_keys", "scroll", "open_chrome", "open_url", *SYSTEM_NAMES}
     src = inspect.getsource(core._dispatch)
     for n in names:
-        if n not in ("done", "ask_user") and n not in core.GUIDE_TOOLS:
+        if n not in ("done", "ask_user", *SYSTEM_NAMES) and n not in core.GUIDE_TOOLS:  # system: by table
             assert f'"{n}"' in src, f"{n} not dispatched"
 
 

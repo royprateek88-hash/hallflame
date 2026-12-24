@@ -21,7 +21,10 @@ from hallflame.agent.tools import PLANNER_DECLARATIONS, PLANNER_PROMPT
 
 log = logging.getLogger(__name__)
 
-REQUEST_TIMEOUT = 15  # seconds per model call; then fall back
+REQUEST_TIMEOUT = 10  # seconds per model call; then fall back (normal think times are 1-6 s)
+OTHER_TIMEOUT = 15    # the same for other providers (Claude, OpenAI, Groq…)
+HEDGE_AFTER = 6       # a call this slow is probably stuck: start the next model alongside, take the first answer
+TOTAL_TIMEOUT = 25    # cap on one next_actions call, retries included
 COOLDOWN = 120        # skip a busy/slow model for this long
 QUOTA_COOLDOWN = 900  # ...and a model whose quota is used up (429) for this long
 
@@ -78,6 +81,7 @@ class GeminiBackend:
         self.types = types
         self.models = [model, *[m for m in fallbacks if m and m != model]]
         self._cooldown: dict[str, float] = {}
+        self._slow: dict[str, float] = {}  # models that lost a hedge → until when they are asked last
         # SDK-level retries hide long waits; we retry/fall back ourselves.
         self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(
             retry_options=types.HttpRetryOptions(attempts=1)))
@@ -111,13 +115,14 @@ class GeminiBackend:
     async def next_actions(self, history: list[Turn]) -> Turn:
         """Ask the planner, falling back through the models. When every model is briefly overloaded (503/500/
         504/timeouts, which Google says are usually temporary spikes), wait and go round again instead of failing
-        the task; quota errors (429) are not retried."""
+        the task; quota errors (429) are not retried. The whole call is capped at TOTAL_TIMEOUT."""
         contents = self._contents(history)
+        deadline = time.monotonic() + TOTAL_TIMEOUT
         for wait in (*BUSY_RETRY_WAITS, None):
             try:
-                return await self._round(contents)
+                return await self._round(contents, deadline)
             except _AllBusy as exc:
-                if wait is None or not exc.transient:
+                if wait is None or not exc.transient or time.monotonic() + wait >= deadline:
                     raise RuntimeError(f"all planner models are busy right now ({exc.last})") from None
                 log.warning("all planner models busy; retrying in %.1fs", wait)
                 await asyncio.sleep(wait)
@@ -127,46 +132,98 @@ class GeminiBackend:
                         self._cooldown.pop(m)
         raise AssertionError("unreachable")
 
-    async def _round(self, contents) -> Turn:
+    async def _round(self, contents, deadline: float) -> Turn:
+        """One pass over the ready models. A model that hasn't answered after HEDGE_AFTER gets company: the next
+        model starts in parallel and the first good answer wins (the other call is cancelled)."""
         from google.genai import errors
 
         last: Exception | None = None
+        fatal: Exception | None = None  # e.g. a 400: not worth a retry, but another call may still answer
         transient = False
         now = time.monotonic()
         candidates = [m for m in self.models if self._cooldown.get(m, 0) <= now] or self.models[-1:]
-        for model in candidates:
-            for attempt in range(2 if model == candidates[-1] else 1):
-                try:
-                    resp = await asyncio.wait_for(self.client.aio.models.generate_content(
-                        model=model, contents=contents, config=self.config), timeout=REQUEST_TIMEOUT)
-                except asyncio.TimeoutError as exc:
-                    last, transient = exc, True
-                    self._cooldown[model] = time.monotonic() + COOLDOWN
-                    log.warning("planner %s timed out", model)
+        candidates.sort(key=lambda m: self._slow.get(m, 0) > now)  # slow ones last (but still there if needed)
+        last_resort = next((m for m in reversed(candidates) if self._slow.get(m, 0) <= now), candidates[-1])
+        queue = list(candidates)  # models not started yet
+        retried: set[str] = set()
+        running: dict[asyncio.Task, str] = {}
+
+        def launch() -> None:
+            model = queue.pop(0)
+            timeout = max(0.1, min(REQUEST_TIMEOUT, deadline - time.monotonic()))
+            running[asyncio.ensure_future(asyncio.wait_for(self.client.aio.models.generate_content(
+                model=model, contents=contents, config=self.config), timeout=timeout))] = model
+
+        launch()
+        try:
+            while running:
+                done, _ = await asyncio.wait(running, timeout=HEDGE_AFTER if queue else None,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if not done:  # slow, not failed: hedge with the next model
+                    log.warning("planner %s is slow; asking %s too", ", ".join(running.values()), queue[0])
+                    launch()
                     continue
-                except errors.APIError as exc:
-                    last = exc
-                    if exc.code == 404:
-                        log.warning("planner model %s unavailable, skipping", model)
-                        self._cooldown[model] = time.monotonic() + 24 * 3600
-                        break
-                    if exc.code not in (429, 500, 503, 504):
-                        raise
-                    # 429 = quota used up: that won't fix itself in seconds, so skip the model for longer
-                    transient = transient or exc.code != 429
-                    self._cooldown[model] = time.monotonic() + (QUOTA_COOLDOWN if exc.code == 429 else COOLDOWN)
-                    log.warning("planner %s busy (%s)", model, exc.code)
-                    continue
-                if model != self.models[0]:
-                    log.info("planner used fallback model %s", model)
-                cand = resp.candidates[0] if resp.candidates else None
-                if cand is None or cand.content is None:
-                    return Turn(role="model", raw=self.types.Content(role="model", parts=[self.types.Part(text="")]))
-                calls = [ToolCall(p.function_call.id or uuid.uuid4().hex, p.function_call.name,
-                                  dict(p.function_call.args or {}))
-                         for p in cand.content.parts or [] if p.function_call]
-                return Turn(role="model", tool_calls=calls, raw=cand.content)
+                for task in done:
+                    model = running.pop(task)
+                    try:
+                        resp = task.result()
+                    except asyncio.TimeoutError as exc:
+                        # no second try for a model that just hung: that's another full timeout
+                        last, transient = exc, True
+                        self._cooldown[model] = time.monotonic() + COOLDOWN
+                        log.warning("planner %s timed out", model)
+                        continue
+                    except errors.APIError as exc:
+                        last = exc
+                        if exc.code == 404:
+                            log.warning("planner model %s unavailable, skipping", model)
+                            self._cooldown[model] = time.monotonic() + 24 * 3600
+                            continue
+                        if exc.code not in (429, 500, 503, 504):
+                            if not running:
+                                raise
+                            fatal = exc
+                            log.warning("planner %s failed (%s); still waiting for %s", model, exc.code,
+                                        ", ".join(running.values()))
+                            continue
+                        # 429 = quota used up: that won't fix itself in seconds, so skip the model for longer
+                        transient = transient or exc.code != 429
+                        self._cooldown[model] = time.monotonic() + (QUOTA_COOLDOWN if exc.code == 429 else COOLDOWN)
+                        log.warning("planner %s busy (%s)", model, exc.code)
+                        if model == last_resort and model not in retried:  # the last resort gets a second go
+                            retried.add(model)
+                            queue.insert(0, model)
+                        continue
+                    except Exception as exc:  # noqa: BLE001 - network trouble
+                        if not running:
+                            raise
+                        fatal = exc
+                        log.warning("planner %s failed (%s); still waiting", model, type(exc).__name__)
+                        continue
+                    if model != self.models[0]:
+                        log.info("planner used fallback model %s", model)
+                    for slow in running.values():  # it lost by HEDGE_AFTER or more: don't wait for it every step
+                        if candidates.index(slow) < candidates.index(model):
+                            self._slow[slow] = time.monotonic() + COOLDOWN
+                    self._slow.pop(model, None)
+                    return self._turn(resp)
+                if not running and queue:
+                    launch()
+        finally:
+            for task in running:
+                task.cancel()
+        if fatal is not None:
+            raise fatal
         raise _AllBusy(last, transient)
+
+    def _turn(self, resp) -> Turn:
+        cand = resp.candidates[0] if resp.candidates else None
+        if cand is None or cand.content is None:
+            return Turn(role="model", raw=self.types.Content(role="model", parts=[self.types.Part(text="")]))
+        calls = [ToolCall(p.function_call.id or uuid.uuid4().hex, p.function_call.name,
+                          dict(p.function_call.args or {}))
+                 for p in cand.content.parts or [] if p.function_call]
+        return Turn(role="model", tool_calls=calls, raw=cand.content)
 
 
 class _AllBusy(Exception):
@@ -238,8 +295,11 @@ class OpenAIBackend:
         self.model = model
         self.vision = vision  # text-only models get the accessibility tree without screenshots
         # no SDK retries: on a rate limit we'd rather fall back to another provider immediately
+        # (a model on this PC is slower: loading it alone can take most of a minute)
+        local = any(h in (base_url or "") for h in ("localhost", "127.0.0.1", "[::1]"))
+        self.timeout = 60 if local else OTHER_TIMEOUT
         self.client = openai.AsyncOpenAI(api_key=api_key or "ollama", base_url=base_url, max_retries=0,
-                                         timeout=REQUEST_TIMEOUT)
+                                         timeout=self.timeout)
         self.tools = [{"type": "function", "function": {
             "name": d["name"], "description": d["description"], "parameters": json_schema(d["parameters"])}}
             for d in PLANNER_DECLARATIONS]
@@ -316,7 +376,10 @@ class ChainBackend:
             previous = (self._conversation, self._start, self._current)
             hist = self._view(history, b.name)
             try:
-                turn = await asyncio.wait_for(b.next_actions(hist), timeout=REQUEST_TIMEOUT + 5)
+                # Gemini: room for one hedged call (HEDGE_AFTER + REQUEST_TIMEOUT) before the next provider
+                limit = (REQUEST_TIMEOUT + HEDGE_AFTER if isinstance(b, GeminiBackend)
+                         else getattr(b, "timeout", OTHER_TIMEOUT) + 5)
+                turn = await asyncio.wait_for(b.next_actions(hist), timeout=limit)
             except Exception as exc:  # noqa: BLE001 - any provider failure → try the next one
                 last = exc
                 self._conversation, self._start, self._current = previous

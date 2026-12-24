@@ -28,9 +28,11 @@ class Planner:
         self.recorder = recorder  # optional workflows.Recorder (teach-once / replay)
         self.timings: list[tuple[float, float, float]] = []  # (look, think, act) seconds per step
 
-    async def run(self, task: str, mode: str = "do") -> str:
+    async def run(self, task: str, mode: str = "do", heard: str = "", rules: str = "") -> str:
         self.agent.cancel.clear()
-        self.agent.task_text = task
+        # hard rules see the user's own words too: the voice model may drop a "but don't save it"
+        # (as the older line: when both talk about saving or closing, the task decides). `rules` replaces both.
+        self.agent.task_text = rules or (f"{heard}\n{task}" if heard else task)
         self.agent.paused.clear()
         self.agent.take_instructions()  # drop stale follow-ups
         self.agent.mode = "guide" if mode == "guide" else "do"
@@ -87,6 +89,7 @@ class Planner:
                 continue
 
             t0 = time.perf_counter()
+            paused0 = getattr(agent, "paused_seconds", 0.0)
             for n, call in enumerate(reply.tool_calls):
                 if n and pending and _failed(pending[-1][1]):
                     # an earlier action in this batch failed: don't run the rest blind
@@ -102,7 +105,11 @@ class Planner:
                     return self._finish("question for the user: " + str(args.get("question", "")), False)
 
                 why = str(args.pop("why", ""))
-                result = await agent.call(call.name, args)
+                try:
+                    result = await agent.call(call.name, args)
+                except Exception as exc:  # one tool bug becomes a result the model can react to, not a dead task
+                    log.exception("tool %s crashed", call.name)
+                    result = f"error: {type(exc).__name__}: {exc}"
                 if self.recorder:
                     self.recorder.record(call.name, args, result)
                 recent.append(_fingerprint(call.name, args, obs.text))
@@ -112,9 +119,13 @@ class Planner:
                 last_result = result
                 if agent.blocked():
                     break
-            t_act = time.perf_counter() - t0
+            # Time spent waiting for the user's mouse is not the action's: log it apart so a "slow" action
+            # isn't blamed for the user holding the mouse.
+            t_paused = getattr(agent, "paused_seconds", 0.0) - paused0
+            t_act = time.perf_counter() - t0 - t_paused
             self.timings.append((t_obs, t_model, t_act))
-            log.info("step %d: look %.1fs, think %.1fs, act %.1fs (%s) [%s]", step, t_obs, t_model, t_act,
+            log.info("step %d: look %.1fs, think %.1fs, act %.1fs%s (%s) [%s]", step, t_obs, t_model, t_act,
+                     f", paused {t_paused:.1f}s" if t_paused >= 0.1 else "",
                      ", ".join(c.name for c in reply.tool_calls), self.backend.name)
         return self._finish(f"failed: gave up after {MAX_STEPS} steps without finishing", False)
 
@@ -125,7 +136,7 @@ class Planner:
 
 
 def _failed(result: str) -> bool:
-    return result.startswith(("error", "warning", "denied", "cancelled", "stopped", "paused", "skipped"))
+    return result.startswith(("error", "warning", "denied", "cancelled", "stopped", "paused", "skipped", "blocked"))
 
 
 def _short(args: dict) -> str:

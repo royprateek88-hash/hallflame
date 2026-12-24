@@ -162,8 +162,8 @@ def test_no_second_cursor_left_behind(app, monkeypatch):
     now = time.monotonic()
     assert layer._companion_visible(now)
     assert not layer._companion_visible(now + 1.5)  # hallflame stopped driving: shard goes away
-    cursor["at_tip"] = False                          # you moved the real mouse
-    assert not layer._companion_visible(now)
+    cursor["at_tip"] = False                          # you moved the real mouse (after the flight)
+    assert not layer._companion_visible(now + 0.5)
     cursor["at_tip"] = True
     layer._set_companion("paused")                    # you grabbed the mouse: hidden, no Done check
     assert layer._comp_state == "idle" and not layer._companion_visible(now)
@@ -192,4 +192,4 @@ def test_error_status_suppresses_done(app, monkeypatch):
     layer._on_status("Error: couldn't find the Save button")
     assert layer._comp_state == "error"
     layer._set_companion("idle")
-    assert layer._comp_state == "idle"     # no celebratory check after a failure
+    assert layer._comp_state == "error"    # no celebratory check after a failure; the error lingers

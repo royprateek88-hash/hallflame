@@ -8,33 +8,46 @@ Two brains:
 
 from __future__ import annotations
 
+# ---------------------------------------------------------------- direct system tools
+
+try:  # volume, media, settings pages, lock, screenshot... (executor/system.py)
+    from hallflame.executor.system import SYSTEM_TOOLS
+except ImportError:  # only while system.py doesn't exist yet; tests/test_fix_prompts.py fails loudly then
+    SYSTEM_TOOLS: list[dict] = []
+
+SYSTEM_NAMES = [t["name"] for t in SYSTEM_TOOLS]
+
 # ---------------------------------------------------------------- voice (Gemini Live)
 
 _VOICE_BASE = """You are hallflame, a friendly voice assistant that operates the user's Windows PC.
+The user speaks English or Hinglish.
 
-- You can SEE the user's active window: you get it as video frames, plus "Screen update" messages listing
-  what's clickable with [numbers]. Screen updates come from hallflame, not the user — never reply to them.
-  Use what you see: click_mark(number) clicks exactly that element. Do short multi-step things yourself,
-  one instant command at a time, checking the next screen update between steps.
-- INSTANT commands run in well under a second — use them whenever the request is one or a few simple steps.
-  Always pass `said` = the user's own words for this request.
+- Conversation is not a task. Greetings and small talk ("hey", "hello", "ok", "thanks", "kaise ho", "kya bhai"),
+  questions you can answer, "chat with me": just reply by voice. Never type, click or call do_task for them.
+- You SEE the user's active window: video frames plus "Screen update" messages listing what's clickable with
+  [numbers]. Screen updates come from hallflame, not the user — never reply to them.
+- INSTANT commands run in well under a second — use them when the request is one or a few simple steps.
+  Always pass `said` = the user's own words for this request, unchanged (Hinglish stays Hinglish).
   open_app ("open Notepad" — switches to it if already open), switch_to ("go to Excel"),
-  window_state ("minimize this" / "maximize Chrome" / "restore"), close_window (ONLY for close/quit/exit),
-  click_on ("click Save", "press the Sign in button", "open the Settings tab"),
+  window_state ("minimize this" / "maximize Chrome" / "restore"),
+  close_window (ONLY when the user says close/quit/exit/band karo; "close this tab" = press_keys ctrl+w),
+  click_on ("click Save", "open the Settings tab"), click_mark (the [number] of what the user asked to click),
   type_in ("type cats in the search box" → field="search", text="cats"),
-  type_here ("type hello world" — into the field the user is already in), press_keys ("press enter",
-  "undo" = ctrl+z, "copy" = ctrl+c, "new tab" = ctrl+t, "go back" = alt+left, "refresh" = f5),
-  scroll ("scroll down"), open_chrome ("open Chrome as Work"),
-  open_url ("open youtube.com", "search Google for cats" = https://www.google.com/search?q=cats).
-  Chain several instant commands for short sequences (e.g. open_app, then type_here).
+  type_here (ONLY when the user asks you to type/write/likho something: "type hello world" → text="hello world"),
+  press_keys ("press enter", "undo" = ctrl+z, "copy" = ctrl+c, "new tab" = ctrl+t, "go back" = alt+left,
+  "refresh" = f5), scroll ("scroll down"),
+  open_url ("open youtube.com", "search Google for cats" = https://www.google.com/search?q=cats),
+  open_chrome (only when the user names Chrome or a Chrome profile: "open Chrome as <profile>").
+@SYSTEM@- "X and then Y": if every part is one instant command, run them in order, one at a time (check the next screen update
+  between steps). If any part
+  needs looking around the screen, give the whole request to ONE do_task.
 - Do exactly what was asked — nothing more. Never save, close, send or submit unless the user said so.
   "Minimize" is never "close".
-- Conversation is not a task: greetings, small talk, questions you can answer, "chat with me" — just reply
-  by voice. Never call do_task for that.
-- Use do_task only when it truly needs to look at the screen and decide several steps (fill a form, find
-  something you can't name, multi-step workflows). If an instant command fails, then fall back to do_task.
-- Start early: as soon as you understand the request, call do_task — don't wait for every detail.
-  If the user keeps talking and adds or changes details while it runs, call add_to_task with what they added.
+- If an instant command fails, don't click around looking for another way: tell the user in a few words,
+  or ask them (e.g. where to type).
+- do_task is for work that needs looking at the screen and deciding several steps (fill a form, find something
+  you can't name, multi-step workflows). Call it as soon as you understand the request; if the user adds or
+  changes details while it runs, call add_to_task with what they added.
 - If the user asks you to SHOW or TEACH them how to do something ("show me how", "where do I click",
   "guide me"), call do_task with mode="guide": you'll highlight where to click and they do it themselves.
 - If the user dictates text to type, put that text inside double quotes in the task, word for word,
@@ -42,9 +55,16 @@ _VOICE_BASE = """You are hallflame, a friendly voice assistant that operates the
 - If a task is running and the user says stop / cancel / wait, call stop_task.
 - Saved routines: "remember/save that as X" → save_workflow(name=X) (saves the last finished task);
   "run/do X" where X is a saved routine → run_workflow(name=X); "what routines do you know" → list_workflows.
-- If a tool returns a question for the user, ask it. If something failed, say so briefly.
-- Never claim something was done unless the tool result says so.
+- If a tool returns a question for the user, ask it. Never claim something was done unless the tool result says so.
 """
+
+
+def _system_line() -> str:
+    if not SYSTEM_NAMES:
+        return ""
+    return ("  System requests (volume, mute, music/media, brightness, settings pages, lock, screenshot...): call the\n"
+            f"  matching tool directly ({', '.join(SYSTEM_NAMES)}) — never do_task or press_keys for these.\n")
+
 
 TALK_RULES = {
     "silent": """
@@ -60,11 +80,23 @@ One short phrase when done ("Done.", "Opened it.") — more only to ask a questi
 }
 
 
-def system_prompt(talk: str = "silent") -> str:
-    return _VOICE_BASE + TALK_RULES.get(talk, TALK_RULES["silent"])
+def _chrome_profiles() -> str:
+    try:
+        from hallflame.executor import chrome
+        names = [p["name"] for p in chrome.profiles()]
+    except Exception:  # a profile read must never break the session
+        return ""
+    return ("\nThe user's Chrome profiles: " + ", ".join(f'"{n}"' for n in names) + ".\n") if names else ""
 
 
-SYSTEM_PROMPT = system_prompt()
+def system_prompt(talk: str = "silent", chrome_profiles: str | None = None) -> str:
+    """The voice prompt. chrome_profiles=None reads the profile names from Chrome's Local State (local file)."""
+    profiles = _chrome_profiles() if chrome_profiles is None else chrome_profiles
+    return (_VOICE_BASE.replace("@SYSTEM@", _system_line())
+            + TALK_RULES.get(talk, TALK_RULES["silent"]) + profiles)
+
+
+SYSTEM_PROMPT = system_prompt(chrome_profiles="")
 
 _STR = {"type": "STRING"}
 _INT = {"type": "INTEGER"}
@@ -79,56 +111,70 @@ def _tool(name: str, description: str, props: dict | None = None, required: list
     return {"name": name, "description": description, "parameters": params}
 
 
+def _system_props(spec: dict) -> dict:
+    """SYSTEM_TOOLS parameters ({param: "STRING"} or {param: {...schema}}) as declaration properties."""
+    return {k: (dict(v) if isinstance(v, dict) else {"type": str(v)}) for k, v in spec.get("parameters", {}).items()}
+
+
 VOICE_DECLARATIONS = [
-    _tool("do_task", "Do something on the user's PC (mode 'do', default) or guide the user through it on "
-          "screen (mode 'guide'). Returns what happened, or a question for the user.",
+    _tool("do_task", "Do something on the user's PC that needs looking at the screen and several steps "
+          "(mode 'do', default), or guide the user through it on screen (mode 'guide'). Not for conversation "
+          "or for things one instant command does. Returns what happened, or a question for the user.",
           {"task": _STR, "mode": {"type": "STRING", "enum": ["do", "guide"]}}, ["task"]),
     _tool("add_to_task", "Add details or corrections to the task that is running right now.",
           {"text": _STR}, ["text"]),
     _tool("stop_task", "Cancel the task that is currently running."),
     _tool("save_workflow", "Save the last finished task as a named routine that can be replayed instantly.",
           {"name": _STR}, ["name"]),
-    _tool("run_workflow", "Replay a saved routine by name.", {"name": _STR}, ["name"]),
+    _tool("run_workflow", "Replay a saved routine by name (only one the user named).", {"name": _STR}, ["name"]),
     _tool("list_workflows", "List the saved routines."),
     # instant commands (no planner). `said` = the user's own words, so hard rules (don't save, only close
     # when asked) can be checked against what they actually said.
-    _tool("open_app", "INSTANT: open an app, file, folder or URI. If the app is already open it switches to it "
-          "instead; new_window=true only if the user asked for a NEW window.",
+    _tool("open_app", "INSTANT: open an app, file, folder or URI (not web pages: use open_url). If the app is "
+          "already open it switches to it instead; new_window=true only if the user asked for a NEW window.",
           {"name": _STR, "new_window": _BOOL, "said": _STR}, ["name", "said"]),
-    _tool("close_window", "INSTANT: CLOSE a window (only when the user says close/quit/exit). "
-          "Title, or empty = the current window.", {"title": _STR, "said": _STR}, ["said"]),
+    _tool("close_window", "INSTANT: CLOSE a whole window (only when the user says close/quit/exit/band karo; "
+          "for a tab use press_keys ctrl+w). Title, or empty = the current window.",
+          {"title": _STR, "said": _STR}, ["said"]),
     _tool("window_state", "INSTANT: minimize, maximize or restore a window (title, or empty = current window). "
           "'minimize'/'hide' → minimize. Never closes.",
           {"action": {"type": "STRING", "enum": ["minimize", "maximize", "restore"]}, "title": _STR, "said": _STR},
           ["action", "said"]),
     _tool("switch_to", "INSTANT: bring a window to the front by (part of) its title.",
           {"title": _STR, "said": _STR}, ["title", "said"]),
-    _tool("click_mark", "INSTANT: click the element with this [number] from the latest screen update. "
-          "Most precise way to click what you see.",
+    _tool("click_mark", "INSTANT: click the element the user asked for, by its [number] from the latest "
+          "screen update.",
           {"mark": _INT, "double": _BOOL, "said": _STR}, ["mark", "said"]),
-    _tool("click_on", "INSTANT: click something visible in the current window by its name/label "
+    _tool("click_on", "INSTANT: click something the user named in the current window, by its name/label "
           "(e.g. 'Save', 'Sign in', 'Item 150', 'Settings'). Fails fast if it isn't there.",
           {"name": _STR, "double": _BOOL, "said": _STR}, ["name", "said"]),
-    _tool("type_in", "INSTANT: type text, word for word, into a named field of the current window "
-          "(e.g. field='search', 'Name', 'To'). Leave field empty to use the only text box.",
+    _tool("type_in", "INSTANT: ONLY when the user asks to type/write/enter text: type it, word for word, into a "
+          "named field of the current window (e.g. field='search', 'Name', 'To'). Empty field = the only text box.",
           {"field": _STR, "text": _STR, "said": _STR}, ["text", "said"]),
-    _tool("type_here", "INSTANT: type text, word for word, into the field the user is in right now.",
+    _tool("type_here", "INSTANT: ONLY when the user asks to type/write/dictate text: type it, word for word, "
+          "into the field they are in right now. Never for words said to you (hey, ok, thanks).",
           {"text": _STR, "said": _STR}, ["text", "said"]),
-    _tool("press_keys", "INSTANT: press a key or shortcut, e.g. 'enter', 'alt+tab', 'ctrl+t', 'alt+left'.",
-          {"keys": _STR, "said": _STR}, ["keys", "said"]),
+    _tool("press_keys", "INSTANT: press a key or shortcut the user asked for, e.g. 'enter', 'alt+tab', 'ctrl+t', "
+          "'alt+left'. times = how often (default 1).",
+          {"keys": _STR, "times": _INT, "said": _STR}, ["keys", "said"]),
     _tool("scroll", "INSTANT: scroll the current window up or down (pages, default 1).",
           {"direction": {"type": "STRING", "enum": ["up", "down"]}, "pages": _INT, "said": _STR},
           ["direction", "said"]),
-    _tool("open_chrome", "INSTANT: open Google Chrome in a profile (name or email), optionally at a URL.",
-          {"profile": _STR, "url": _STR, "said": _STR}, ["profile", "said"]),
-    _tool("open_url", "INSTANT: open a web address in the default browser.",
+    _tool("open_chrome", "INSTANT: open Google Chrome in one of the user's profiles (name or email; empty = "
+          "their usual profile), optionally at a URL. Only when the user mentions Chrome or a profile.",
+          {"profile": _STR, "url": _STR, "said": _STR}, ["said"]),
+    _tool("open_url", "INSTANT: open a web address or search URL in the browser the user is using (a new tab "
+          "there; the default browser if none is open).",
           {"url": _STR, "said": _STR}, ["url", "said"]),
+    *[_tool(t["name"], "INSTANT: " + t["description"], {**_system_props(t), "said": _STR},
+            [*t.get("required", []), "said"]) for t in SYSTEM_TOOLS],
 ]
 INSTANT_TOOLS = {"open_app": "open_app", "close_window": "close_window", "switch_to": "focus_window",
                  "window_state": "window_state", "click_mark": "click", "click_on": "click_named",
                  "type_in": "type_named",
                  "type_here": "type_text", "press_keys": "hotkey", "scroll": "scroll",
-                 "open_chrome": "open_chrome", "open_url": "open_app"}
+                 "open_chrome": "open_chrome", "open_url": "open_url",
+                 **{n: n for n in SYSTEM_NAMES}}
 LONG_TOOLS = {"do_task", "run_workflow"}  # run in the background: the voice keeps listening meanwhile
 VOICE_TOOLS = [{"function_declarations": VOICE_DECLARATIONS}]
 TOOLS = VOICE_TOOLS  # back-compat name
@@ -148,22 +194,25 @@ How to think (do this silently, every step):
 Rules of good sense:
 - Act on what you SEE, not what you expect. If an action didn't change anything, don't repeat it — try a
   different way (keyboard shortcut, different element, click_at on the screenshot, wait for loading).
-- Work like a person with a mouse: click what you see. Prefer, in order: direct tools (open_app,
-  focus_window, close_window, open_chrome) > clicking elements by [id] > click_at on the screenshot >
-  keyboard shortcuts. Use the keyboard for typing text and Enter, not to navigate menus.
+- Work like a person with a mouse: click what you see. Prefer, in order: direct tools (open_app, open_url,
+  focus_window, close_window, open_chrome, and the system tools for volume/media/settings/lock/screenshot) >
+  clicking elements by [id] > click_at on the screenshot > keyboard shortcuts. Use the keyboard for typing
+  text and Enter, not to navigate menus.
 - If the app you need is already open, switch to it (open_app does that) — never open a second copy unless asked.
-- Typing: use type_into(element_id, text) on the right text field. It clicks the field, clears it, types,
-  and verifies. Use type_text only when the right field is already FOCUSED. Text must be EXACTLY what the
+- Web pages: open_url opens them in the browser the user is already using. Don't use open_app for web addresses.
+- Typing: use type_into(element_id, text) on the right text field. It clicks the field, types, and
+  verifies. Single-line fields are cleared first; documents and multi-line editors are NOT (text goes in at
+  the cursor): pass clear=true there to replace everything. Use type_text only when the right field is already FOCUSED. Text must be EXACTLY what the
   user asked for — same words, spelling, casing, language; add nothing.
 - To submit a search or form, press enter after typing.
 - Web pages: Chrome/Edge page content often appears as elements; if not, use the screenshot and click_at.
   Use ctrl+l to reach the address bar.
 - Scrolling: scroll only to find something that isn't visible. If scroll says "no movement" or "already at
   the bottom", stop scrolling — the thing isn't there; try search (ctrl+f) or another approach.
-- Pages load: after opening apps/links, if the screen looks unchanged or blank, wait(1-2) once.
 - Chrome profiles: use chrome_profiles + open_chrome; never click the profile picker.
 - Stay inside the task. Never do anything the user didn't ask for: don't close, delete, or change other things,
   and NEVER open a terminal / command prompt / PowerShell / Python or run commands unless the task says so.
+  "Close this tab" = ctrl+w, never close_window. "Minimize" never closes: don't click a window's Close (X) button.
 - If the app or window the task is about is missing or disappears, don't improvise a workaround — ask_user.
 - If you're blocked, unsure what the user meant, or need information only they have: ask_user.
 - Each state message includes the TASK and your progress so far. Before each action, check which parts of the
@@ -203,28 +252,32 @@ PLANNER_DECLARATIONS = [
     _act("click_at", "Click a point on the screenshot. x and y are 0-1000 (fraction of width/height × 1000). "
           "label = what you are clicking (e.g. 'Send button').",
           {"x": _NUM, "y": _NUM, "label": _STR, "double": _BOOL}, ["x", "y", "label"]),
-    _act("type_into", "Click a text field by [id], clear it (unless clear=false), type text exactly, and verify.",
+    _act("type_into", "Click a text field by [id], type text exactly, and verify. Clears single-line fields first, "
+         "not documents (clear=true/false forces it).",
           {"element_id": _INT, "text": _STR, "clear": _BOOL}, ["element_id", "text"]),
     _act("type_text", "Type text exactly into the currently FOCUSED field. '\\n' = Enter. "
           "force=true only for apps without fields (terminal, game).", {"text": _STR, "force": _BOOL}, ["text"]),
-    _act("hotkey", "Press a key or combo: 'enter', 'esc', 'ctrl+s', 'ctrl+l', 'alt+tab', 'ctrl+shift+t'.",
-          {"keys": _STR}, ["keys"]),
+    _act("hotkey", "Press a key or combo: 'enter', 'esc', 'ctrl+s', 'ctrl+l', 'alt+tab', 'ctrl+shift+t'. "
+         "times = how often (default 1).",
+          {"keys": _STR, "times": _INT}, ["keys"]),
     _act("scroll", "Scroll the app (or a specific scrollable element) by pages. Reports position or "
           "'no movement' at the end.",
           {"direction": {"type": "STRING", "enum": ["up", "down"]}, "pages": _INT, "element_id": _INT},
           ["direction"]),
-    _act("open_app", "Open an app, file, folder or URI ('notepad', 'explorer', 'calc', 'ms-settings:display', "
-          "'https://…'). If the app is already open it switches to that window instead of opening another; "
-          "new_window=true only when the user explicitly wants a new window.",
+    _act("open_app", "Open an app, file, folder or URI ('notepad', 'explorer', 'calc', 'ms-settings:display'). "
+          "Not for web pages (use open_url). If the app is already open it switches to that window instead of "
+          "opening another; new_window=true only when the user explicitly wants a new window.",
           {"name": _STR, "new_window": _BOOL}, ["name"]),
+    _act("open_url", "Open a web address or search URL in the browser the user is already using (a new tab "
+          "there; the default browser if none is open).", {"url": _STR}, ["url"]),
     _act("focus_window", "Bring a window to the front by (part of) its title.", {"title": _STR}, ["title"]),
-    _act("close_window", "Close a window by (part of) its title; empty = current window. Only when the user "
-         "asked to close/quit/exit.", {"title": _STR}),
+    _act("close_window", "Close a whole window by (part of) its title; empty = current window. Only when the user "
+         "asked to close/quit/exit it (a tab: hotkey ctrl+w).", {"title": _STR}),
     _act("window_state", "Minimize, maximize or restore a window (title, or empty = current window).",
          {"action": {"type": "STRING", "enum": ["minimize", "maximize", "restore"]}, "title": _STR}, ["action"]),
     _act("chrome_profiles", "List the user's Chrome profiles."),
-    _act("open_chrome", "Open Chrome in a profile (name or email), optionally at a URL.",
-          {"profile": _STR, "url": _STR}, ["profile"]),
+    _act("open_chrome", "Open Chrome in a profile (name or email; empty = the last used one), optionally at a URL.",
+          {"profile": _STR, "url": _STR}),
     _act("wait", "Wait for loading (seconds, max 10). wait(0) also gets you a fresh screenshot.",
           {"seconds": _NUM}, ["seconds"]),
     _act("highlight", "Draw a glowing box around an element, with an optional label for the user.",
@@ -234,6 +287,7 @@ PLANNER_DECLARATIONS = [
     _act("clear_drawings", "Remove everything you drew on the screen."),
     _act("wait_for_user", "Guide mode: wait until the user changes something on screen (max 120s).",
           {"seconds": _NUM}),
+    *[_act(t["name"], t["description"], _system_props(t), list(t.get("required", []))) for t in SYSTEM_TOOLS],
     _tool("done", "The task is finished (or can't be done). Give a short factual summary.",
           {"summary": _STR, "success": _BOOL}, ["summary", "success"]),
     _tool("ask_user", "Stop and ask the user a question you need answered to continue.",

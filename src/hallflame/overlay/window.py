@@ -16,9 +16,10 @@ import math
 import time
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFontDatabase, QImage, QLinearGradient, QPainter,
-                           QPainterPath, QPen)
+from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, QVariantAnimation,
+                            Signal)
+from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFontDatabase, QGuiApplication, QImage, QLinearGradient,
+                           QPainter, QPainterPath, QPen)
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QVBoxLayout, QWidget)
 
@@ -41,6 +42,9 @@ BAD = "#f87171"
 RED = QColor(232, 52, 72)
 ORB_SIZE = 32       # the notch: smaller than before (38)
 BUTTON_SIZE = 28    # (was 32)
+FRAME_FAST_MS = 16  # 60 fps only while something sweeps: ripples, the acknowledgement outline
+FRAME_REST_MS = 50  # 20 fps while nothing happens: the flame only sways by about a pixel then
+FRAME_IDLE_MS = 33  # ~30 fps for the breathing flame / working glow (the easing is time-based, so it's smooth)
 
 
 def _noise_texture() -> QImage:
@@ -91,8 +95,17 @@ class FlameOrb(QWidget):
         self._last_spawn = 0.0
         self._t0 = time.monotonic()
         self._last = self._t0
-        self._timer = QTimer(self, interval=16, timeout=self.update)  # 60 fps (small widget: cheap)
-        self._timer.start()
+        # no timer of its own: the Overlay drives every frame (two free-running timers doubled the repaints,
+        # and on a translucent window each orb repaint repaints the whole pill under it anyway)
+
+    def wants_fast(self) -> bool:
+        """Ripples are spreading: they need 60 fps to look smooth."""
+        return bool(self._ripples)
+
+    def at_rest(self) -> bool:
+        """Nobody is talking and nothing is running: only the slow breathing is left to draw."""
+        return (self.state in ("idle", "listening") and self.level < self.HEAR_THRESHOLD
+                and not self._ripples and self._ring < 0.02)
 
     def set_level(self, level: float) -> None:
         # smooth: rise fast, fall slowly
@@ -208,16 +221,17 @@ class NetIcon(QWidget):
         self.setFixedSize(16, 16)
         self.state = "good"
         self._t0 = time.monotonic()
-        self._timer = QTimer(self, interval=60, timeout=self.update)
+        self._timer = QTimer(self, interval=200, timeout=self.update)
         self.hide()
 
     def set_state(self, state: str, detail: str) -> None:
         self.state = state
         self.setToolTip(detail)
-        if state in ("good",):
-            self._timer.stop()
-        else:
+        if state == "connecting":  # only these bars move (a step every 400 ms)
             self._timer.start()
+        else:
+            self._timer.stop()
+        self.update()
 
     def paintEvent(self, _e) -> None:  # noqa: N802
         p = QPainter(self)
@@ -306,10 +320,15 @@ class Overlay(QWidget):
     backdrop_ready = Signal(object)   # blurred backdrop (QImage) from the capture thread
     ack_changed = Signal(str)         # "received" | "error" | "done": the outline acknowledges it
     net_changed = Signal(str, str)    # network state ("good" | "slow" | "offline" | "connecting"), detail
+    mic_toggle_requested = Signal()   # Ctrl+Alt+Space (from the keyboard-hook thread): flip the mic button
+    approval_cancelled = Signal()     # the approval was settled elsewhere (Stop, Esc, voice, task end)
 
     NOTICE_SECONDS = 6
     # status texts worth showing; everything else (e.g. "Clicking Save") stays hidden
-    SHOW_STATUS = ("error", "stopped", "failed", "couldn't", "question", "reconnecting", "no ")
+    # matched at the START only: progress lines embed target names ('Clicking "No thanks"', 'Switching to
+    # Error log') that must not read as problems
+    SHOW_STATUS = ("error", "stopped", "failed", "couldn", "question", "reconnecting")
+    ERROR_STATUS = ("error", "failed", "couldn't", "could not", "didn't understand")
 
     def __init__(self, on_text: Callable[[str], None], on_stop: Callable[[], None],
                  on_mute: Callable[[bool], None], on_quit: Callable[[], None] | None = None,
@@ -317,6 +336,7 @@ class Overlay(QWidget):
                  on_change_key: Callable[[], None] | None = None):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_AlwaysShowToolTips)  # the pill never becomes the active window, but has tooltips
         self.setMouseTracking(True)
         self._on_decision: Callable[[bool], None] | None = None
         self._on_quit = on_quit or QApplication.quit
@@ -348,7 +368,8 @@ class Overlay(QWidget):
         self.net = NetIcon()
         self._ack: tuple[str, float] | None = None  # outline animation: (kind, start)
         self._noise = _noise_texture()
-        self._anim = QTimer(self, interval=16, timeout=self._animate)
+        self._anim = QTimer(self, interval=FRAME_IDLE_MS, timeout=self._animate)  # the only animation clock
+        self._anim.setTimerType(Qt.PreciseTimer)  # a coarse 33 ms timer snaps to Windows' 15.6 ms ticks (~21 fps)
         self.orb.setCursor(Qt.PointingHandCursor)
         self.orb.setToolTip("hallflame — click to stop talking, drag to move, right-click to quit")
 
@@ -415,6 +436,10 @@ class Overlay(QWidget):
         self.ack_changed.connect(self._start_ack)
         self.net_changed.connect(self._set_net)
         self.mic.toggled.connect(lambda m: setattr(self.orb, "muted", m))
+        # the button is the one source of truth for mute: toggle() flips it on the GUI thread and emits
+        # toggled once, which updates voice, icon and flame together
+        self.mic_toggle_requested.connect(self.mic.toggle)
+        self.approval_cancelled.connect(self._cancel_approval)
 
         self._layout_controls()
 
@@ -426,10 +451,15 @@ class Overlay(QWidget):
     # ---------------------------------------------------------------- state
 
     def _on_status(self, text: str) -> None:
-        low = text.lower()
-        if any(low.startswith(w) or w in low[:24] for w in self.SHOW_STATUS):
+        low = text.lower().lstrip()
+        if low.startswith("ready"):  # back online: drop a stale "Reconnecting…" right away
+            if self.text.full_text().lower().startswith("reconnecting"):
+                self._notice_timer.stop()
+                self._clear_text()
+            return
+        if low.startswith(self.SHOW_STATUS):
             self._show_notice(text)
-        if any(w in low[:32] for w in ("error", "failed", "couldn't", "could not", "didn't understand")):
+        if low.startswith(self.ERROR_STATUS):
             self._start_ack("error")
 
     # ---------------------------------------------------------------- acknowledgement outline
@@ -451,17 +481,25 @@ class Overlay(QWidget):
             self._layout_controls()
 
     def _kick(self) -> None:
-        if not self._anim.isActive():
-            self._anim.start()
+        self._anim.setInterval(FRAME_FAST_MS if self._ack else FRAME_IDLE_MS)
         self.update()
 
     def _animate(self) -> None:
+        """One frame: repaint only what moves, as often as it needs."""
         now = time.monotonic()
         if self._ack and now - self._ack[1] > self.ACK_SECONDS.get(self._ack[0], 1.0):
             self._ack = None
-        if self._ack is None and not self._busy:
-            self._anim.stop()
-        self.update()
+            self.update()  # one last frame wipes the finished outline
+        elif self._ack is not None or self._busy:
+            self.update()  # the outline moves: the whole pill (this repaints the flame too)
+        else:
+            self.orb.update()  # only the flame moves
+        if self._ack is not None or self.orb.wants_fast():
+            want = FRAME_FAST_MS
+        else:
+            want = FRAME_REST_MS if self.orb.at_rest() else FRAME_IDLE_MS
+        if self._anim.interval() != want:
+            self._anim.setInterval(want)
 
     def _show_notice(self, text: str) -> None:
         if self._approval:
@@ -484,6 +522,8 @@ class Overlay(QWidget):
             self._kick()  # soft working outline
         elif was_busy:
             self._start_ack("done")
+            if self._approval:  # backstop: the task ended (even by an exception) while it waited.
+                self._decide(False)  # Answer it too: a hidden card must not leave the question open
         if not self._approval:
             self.orb.state = state
         self._layout_controls()
@@ -499,17 +539,24 @@ class Overlay(QWidget):
         self._layout_controls()
 
     def _decide(self, ok: bool) -> None:
+        self._cancel_approval()
+        if self._on_decision:
+            self._on_decision(ok)
+
+    def _cancel_approval(self) -> None:
+        """Dismiss the Allow/Deny card (safe to call when none is showing)."""
+        if not self._approval:
+            return
         self._approval = False
         self.allow.hide()
         self.deny.hide()
         self.orb.state = "working" if self._busy else "idle"
         self._clear_text()
-        if self._on_decision:
-            self._on_decision(ok)
+        self.update()  # amber edge off
 
     def _layout_controls(self) -> None:
         """Compact by default: just the flame. Controls appear on hover, while working, or when muted."""
-        show = self._hover or self.input.isVisible() or self._approval
+        show = self._hover or not self.input.isHidden() or self._approval
         self._fade(self.mic, show or self.mic.isChecked())
         self._fade(self.kbd, show)
         self._fade(self.stop, self._busy)
@@ -551,16 +598,20 @@ class Overlay(QWidget):
 
     def showEvent(self, e) -> None:  # noqa: N802
         super().showEvent(e)
+        self._anim.start()
         if not self._glass_tried:
             self._glass_tried = True
-            from hallflame.overlay.glass import enable_acrylic, exclude_from_capture, round_corners
+            from hallflame.overlay.glass import enable_acrylic, exclude_from_capture, round_corners, set_no_activate
 
+            if self._native():
+                # clicking the pill (mute, hush, drag) must not steal the keyboard from your app
+                set_no_activate(int(self.winId()), True)
             # Preferred: our own frosted glass. Hiding the pill from capture is what makes it possible (we
             # capture what's behind it, not the pill itself), and keeps it out of screenshots and recordings.
-            self._own_glass = exclude_from_capture(int(self.winId()))
+            self._own_glass = self._native() and exclude_from_capture(int(self.winId()))
             if self._own_glass:
                 self._start_backdrop_thread()
-            else:  # older Windows: let Windows blur it (8 px corners), or plain see-through
+            elif self._native():  # older Windows: let Windows blur it (8 px corners), or plain see-through
                 self._glass = (enable_acrylic(int(self.winId()), GLASS_TINT, GLASS_ALPHA)
                                and round_corners(int(self.winId())))
                 if not self._glass:
@@ -576,7 +627,20 @@ class Overlay(QWidget):
 
     def hideEvent(self, e) -> None:  # noqa: N802
         super().hideEvent(e)
+        self._anim.stop()  # nothing to animate while hidden
         self._backdrop_on = False
+
+    @staticmethod
+    def _native() -> bool:
+        """A real Windows window (not the offscreen test platform, whose window ids aren't HWNDs)."""
+        return QGuiApplication.platformName() == "windows"
+
+    def _set_activatable(self, on: bool) -> None:
+        """Only the typed-command box needs keyboard focus; otherwise the pill never takes it."""
+        if self._native() and self._glass_tried:
+            from hallflame.overlay.glass import set_no_activate
+
+            set_no_activate(int(self.winId()), not on)
 
     def moveEvent(self, e) -> None:  # noqa: N802
         super().moveEvent(e)
@@ -610,6 +674,7 @@ class Overlay(QWidget):
         self._note_box()
 
         def loop() -> None:
+            last = None  # what was sent last: an unchanged screen needs no repaint of the whole pill
             while True:
                 self._backdrop_wake.wait(BACKDROP_MS / 1000)
                 self._backdrop_wake.clear()
@@ -623,6 +688,9 @@ class Overlay(QWidget):
                     continue
                 img = frost(shot, pad, BACKDROP_FROST)
                 img.setDevicePixelRatio(dpr)
+                if last is not None and last[0] == (x, y, dpr) and last[1] == img:
+                    continue
+                last = ((x, y, dpr), img)
                 self.backdrop_ready.emit((img, x / dpr, y / dpr))  # + where on screen it came from
 
         threading.Thread(target=loop, daemon=True, name="backdrop").start()
@@ -660,20 +728,39 @@ class Overlay(QWidget):
         self._apply_size(self.size())  # top-center, like Skydive
 
     def _toggle_input(self) -> None:
-        show = not self.input.isVisible()
-        self.input.setVisible(show)
+        if not self.input.isHidden():
+            self._close_input()
+            return
+        self.input.setVisible(True)
         self._layout_controls()
-        if show:
-            self.activateWindow()
-            self.input.setFocus()
+        self._set_activatable(True)
+        self.activateWindow()
+        self.input.setFocus()
+
+    def _close_input(self) -> None:
+        self.input.hide()
+        self._set_activatable(False)
+        self._layout_controls()
 
     def _submit(self, on_text: Callable[[str], None]) -> None:
         text = self.input.text().strip()
         if text:
             on_text(text)
         self.input.clear()
-        self.input.hide()
-        self._layout_controls()
+        self._close_input()
+
+    def _close_idle_input(self) -> None:
+        """You clicked away from an empty command box: close it so the pill shrinks back (a half-typed
+        command stays put)."""
+        if (not self.input.isHidden() and not self.input.text().strip() and not self.isActiveWindow()
+                and QApplication.activePopupWidget() is None):
+            self._close_input()
+
+    def changeEvent(self, e) -> None:  # noqa: N802
+        super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange:
+            # deferred: the right-click menu's popup flickers activation while "Type a command" opens the box
+            QTimer.singleShot(0, self._close_idle_input)
 
     # ---------------------------------------------------------------- look & feel
 
@@ -771,7 +858,14 @@ class Overlay(QWidget):
 
     def leaveEvent(self, _e) -> None:  # noqa: N802
         self._hover = False
-        QTimer.singleShot(600, lambda: (not self._hover) and self._layout_controls())
+        QTimer.singleShot(600, self._after_leave)
+
+    def _after_leave(self) -> None:
+        if self._hover:
+            return
+        # if Windows refused to activate the pill (foreground lock), no ActivationChange ever comes
+        self._close_idle_input()
+        self._layout_controls()
 
     def contextMenuEvent(self, e) -> None:  # noqa: N802
         from PySide6.QtWidgets import QMenu
@@ -787,10 +881,38 @@ class Overlay(QWidget):
         menu.addAction("Move back to the top", lambda: (setattr(self, "_anchored", True), self._reanchor()))
         menu.addSeparator()
         menu.addAction("Quit hallflame", self._on_quit)
-        menu.exec(e.globalPos())
+        # A window that never takes focus can't notice a click elsewhere or Esc: be active while the menu is up
+        before = self._foreground()
+        self._set_activatable(True)
+        self.activateWindow()
+        chosen = None
+        try:
+            chosen = self._show_menu(menu, e.globalPos())
+        finally:
+            if self.input.isHidden():  # ("Type a command" just opened the box, which needs the focus)
+                self._set_activatable(False)
+                if chosen is None and before and self._foreground() == int(self.winId()):
+                    self._give_focus(before)  # dismissed: back to where you were typing
+
+    @staticmethod
+    def _show_menu(menu, pos):
+        return menu.exec(pos)
+
+    def _foreground(self) -> int:
+        if not self._native():
+            return 0
+        import ctypes
+
+        return ctypes.windll.user32.GetForegroundWindow() or 0
+
+    @staticmethod
+    def _give_focus(hwnd: int) -> None:
+        import ctypes
+
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
 
     def keyPressEvent(self, e) -> None:  # noqa: N802
-        if e.key() == Qt.Key_Escape and self.input.isVisible():
+        if e.key() == Qt.Key_Escape and not self.input.isHidden():
             self._toggle_input()
         else:
             super().keyPressEvent(e)

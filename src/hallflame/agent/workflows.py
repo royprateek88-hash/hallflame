@@ -32,6 +32,7 @@ class Workflow:
     task: str
     steps: list[Step] = field(default_factory=list)
     created: float = field(default_factory=time.time)
+    rules: str = ""  # the user's words, for the hard rules (don't save / don't close) on replay
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
@@ -39,7 +40,7 @@ class Workflow:
     @classmethod
     def from_json(cls, text: str) -> "Workflow":
         d = json.loads(text)
-        return cls(d["name"], d["task"], [Step(**s) for s in d.get("steps", [])], d.get("created", 0))
+        return cls(d["name"], d["task"], [Step(**s) for s in d.get("steps", [])], d.get("created", 0), d.get("rules", ""))
 
 
 def slug(name: str) -> str:
@@ -78,15 +79,17 @@ class Recorder:
 
     def __init__(self, agent):
         self.agent = agent
-        self._task = ""
+        self._task = self._rules = ""
         self._steps: list[Step] = []
         self.last_success: Workflow | None = None
 
-    def start(self, task: str) -> None:
-        self._task, self._steps = task, []
+    def start(self, task: str, rules: str = "") -> None:
+        self._task, self._steps, self._rules = task, [], rules
 
     def record(self, tool: str, args: dict, result: str) -> None:
-        if tool in SKIP_TOOLS or result.startswith(("error", "denied", "cancelled", "stopped", "paused")):
+        if tool in SKIP_TOOLS or _failed(result) and not result.startswith("warning"):
+            # A routine must only hold steps that actually ran. A warning did run (an app slow to show its
+            # window, a field that reformatted the text): dropping it would replay the task with a hole in it.
             return
         element = None
         if tool in ELEMENT_TOOLS and args.get("element_id") is not None:
@@ -101,7 +104,15 @@ class Recorder:
 
     def finish(self, success: bool) -> None:
         if success and self._steps:
-            self.last_success = Workflow(name=self._task[:60], task=self._task, steps=list(self._steps))
+            self.last_success = Workflow(name=self._task[:60], task=self._task, steps=list(self._steps),
+                                         rules=self._rules or getattr(self.agent, "task_text", "") or "")
+
+
+FAILED = ("error", "denied", "cancelled", "stopped", "paused", "blocked", "skipped", "warning", "no movement")
+
+
+def _failed(result: str) -> bool:
+    return result.startswith(FAILED)
 
 
 def resolve(snapshot, element: dict) -> int | None:
@@ -116,11 +127,42 @@ def resolve(snapshot, element: dict) -> int | None:
     return loose[0].id if loose else None
 
 
+APP_START_LIMIT = 15.0  # seconds a cold app gets to show its window
+
+
+def _needs_window(step: Step) -> bool:
+    """A step that goes to whatever is in front. (Steps with an element poll the screen for it themselves.)"""
+    return not step.element and (step.tool in ("hotkey", "type_text", "scroll")
+                                 or step.tool in ("close_window", "window_state") and not step.args.get("title"))
+
+
+async def _wait_for_app(agent, name: str) -> bool:
+    """Wait for a slow app's window and bring it to the front."""
+    import asyncio
+    import time
+
+    from hallflame.executor import actions, win32
+
+    end = time.monotonic() + APP_START_LIMIT
+    while time.monotonic() < end and not agent.blocked():
+        if (found := await agent._run(actions.find_running, name)):
+            await agent._run(win32.focus, found[0])
+            return True
+        await asyncio.sleep(0.3)
+    return False
+
+
 async def replay(agent, wf: Workflow, settle: float = 0.6) -> tuple[bool, str]:
     """Run a workflow step by step. Returns (ok, report)."""
     import asyncio
 
     agent.cancel.clear()
+    # Like Planner.run: the hard rules (don't close / don't save) must be checked against the routine's own
+    # request, not whatever the user asked last; old routines may still hold a step that was blocked back then.
+    agent.task_text = wf.rules or wf.task
+    agent.paused.clear()
+    agent.take_instructions()
+    agent.mode = "do"
     agent.task_running = True
     try:
         for i, step in enumerate(wf.steps, 1):
@@ -135,6 +177,7 @@ async def replay(agent, wf: Workflow, settle: float = 0.6) -> tuple[bool, str]:
                     if found is not None:
                         break
                     await asyncio.sleep(0.5)
+                    agent.snapshot_time = 0.0  # that reading lacked it: make the next look a real capture
                 if found is None:  # maybe it's just scrolled out of sight: bring it into view and look again
                     from hallflame.executor import actions
 
@@ -148,8 +191,12 @@ async def replay(agent, wf: Workflow, settle: float = 0.6) -> tuple[bool, str]:
                 args["element_id"] = found
             agent.status(f"Replaying {wf.name}: step {i}/{len(wf.steps)}")
             result = await agent.call(step.tool, args)
-            if result.startswith(("error", "denied", "cancelled", "stopped")):
+            slow_start = step.tool == "open_app" and result.startswith("warning")  # still loading
+            if _failed(result) and not slow_start:  # incl. blocked/warning: let the planner take over instead of claiming success
                 return False, f"step {i}/{len(wf.steps)} ({step.tool}) failed: {result}"
+            if slow_start and i < len(wf.steps) and _needs_window(wf.steps[i]):
+                if not await _wait_for_app(agent, str(args.get("name", ""))):
+                    return False, f"step {i}/{len(wf.steps)}: {args.get('name', 'the app')} hasn't opened yet"
             await asyncio.sleep(settle)
         return True, f"replayed \"{wf.name}\" ({len(wf.steps)} steps)"
     finally:

@@ -25,13 +25,14 @@ _FACETS = {
     "approval":  ((255, 224, 130), (242, 166, 0), (212, 138, 0), (255, 205, 90)),
     "waiting":   ((255, 224, 130), (242, 166, 0), (212, 138, 0), (255, 205, 90)),
     "error":     ((255, 150, 170), (227, 54, 90), (190, 24, 60), (255, 110, 140)),
+    "stopped":   ((228, 228, 233), (161, 161, 172), (113, 113, 125), (200, 200, 208)),  # you stopped it: calm
 }
 DOT = {"paused": (242, 166, 0), "approval": (242, 166, 0), "waiting": (242, 166, 0),
-       "error": (227, 54, 90), "done": (31, 169, 113)}
+       "error": (227, 54, 90), "done": (31, 169, 113), "stopped": (161, 161, 170)}
 DEFAULT_DOT = (255, 122, 26)
 LABELS = {"listening": "Listening", "thinking": "Thinking", "working": "Working",
           "paused": "Paused", "approval": "Waiting for you", "waiting": "Waiting for you",
-          "error": "Error", "done": "Done"}
+          "error": "Error", "done": "Done", "stopped": "Stopped"}
 
 # shard geometry, point at the origin: right, base, left corners and the facet centre
 _RIGHT, _BASE, _LEFT, _MID = (22.0, 10.0), (16.0, 27.0), (4.0, 22.0), (11.0, 14.0)
@@ -67,8 +68,12 @@ def _facet_paths(scale: float = 1.0) -> list[QPainterPath]:
     return paths
 
 
+HOLD_STILL = ("paused", "approval", "waiting", "stopped")  # no wobble
+GLYPH_STATES = ("paused", "approval", "waiting", "error", "done", "stopped")
+
+
 def _glyph(p: QPainter, state: str, center: QPointF, alpha: float) -> None:
-    if state not in ("paused", "approval", "waiting", "error", "done"):
+    if state not in GLYPH_STATES:
         return
     p.save()
     ink = QColor(70, 26, 0, round(235 * alpha))
@@ -83,6 +88,8 @@ def _glyph(p: QPainter, state: str, center: QPointF, alpha: float) -> None:
         p.setFont(font)
         p.setPen(ink)
         p.drawText(QRectF(center.x() - 6, center.y() - 7, 12, 14), Qt.AlignCenter, "!")
+    elif state == "stopped":
+        p.drawRoundedRect(QRectF(center.x() - 3.0, center.y() - 3.0, 6.0, 6.0), 1.2, 1.2)
     elif state == "done":
         p.setPen(QPen(ink, 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(Qt.NoBrush)
@@ -107,7 +114,7 @@ def paint_companion(p: QPainter, tip: QPointF, state: str = "working", t: float 
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
     p.translate(tip)
-    wobble = 0.0 if state in ("paused", "approval", "waiting") else math.sin(t * 3.4) * 2.0
+    wobble = 0.0 if state in HOLD_STILL else math.sin(t * 3.4) * 2.0
     p.rotate(tilt + wobble)
     p.scale(scale, scale)
     mid = QPointF(*_MID)
@@ -154,7 +161,7 @@ def paint_companion(p: QPainter, tip: QPointF, state: str = "working", t: float 
         r = 2.4 + 2.2 * min(1.0, level * 3)
         p.drawEllipse(mid, r, r)
 
-    if state not in ("paused", "approval", "waiting", "error", "done"):
+    if state not in GLYPH_STATES:
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(255, 250, 225, round(255 * alpha)))
         p.drawEllipse(mid, 2.4, 2.4)

@@ -27,7 +27,7 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
 - 🔁 **Routines.** Say *"save that as morning setup"* after a task, then later *"run morning setup"* to replay it instantly. If the screen has changed, the planner finishes the job.
 - 🛡️ **Does only what you asked.**
   - It never saves, closes, sends, deletes or buys unless you said so; *"don't save"* always wins.
-  - It asks before typing into password fields or command shells.
+  - It asks before typing into password fields, opening command shells, or locking the PC or putting it to sleep.
   - A new request replaces the running one instead of queueing behind it.
 - ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass notch at the top of the screen with no running commentary. It's visible to you but left out of screenshots, screen recordings and screen sharing. Text appears only for approvals, questions and errors. Everything else shows at a glance:
   - **Listening:** a faint ring breathes around the flame while the mic is live; heat-wave ripples follow your voice when it hears you; a softer dashed wave follows hallflame's own voice when it talks (so silence from your speakers points at the speakers, not hallflame).
@@ -57,8 +57,10 @@ Then just talk. You can also hover the flame and click ⌨ to type a command. So
 | "Open Notepad and type *hello world*" | Switches to Notepad (or opens it) and types the exact text |
 | "Minimize this" / "maximize Chrome" | Window controls; minimizing never closes anything |
 | "Click Save" / "type *cats* in the search box" | Finds the control by name and clicks or types into it |
+| "Volume 40" / "next song" / "open Bluetooth settings" / "take a screenshot" | Done directly through Windows, with no clicking around |
+| "Notepad band karo" | Hinglish works too: closes Notepad (and *"save mat karo"* means don't save) |
 | "Open Chrome as Work" | Opens Chrome directly in the named profile |
-| "Search Google for *best biryani in Patna*" | Opens the search in your browser |
+| "Search Google for *best biryani in Patna*" | Opens the search in the browser you're using |
 | "Show me how to change my wallpaper" | Guide mode: highlights each step for you to do |
 | "Save that as *morning setup*" → "run morning setup" | Records the last task and replays it later |
 
@@ -127,6 +129,8 @@ Optional backup keys: `NVIDIA_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `A
 ```powershell
 powershell -File packaging/build_exe.ps1
 ```
+
+To check a build without starting it, run `hallflame.exe --selftest result.txt` (it only reads: volume, app list, screen).
 
 This produces `dist/hallflame/hallflame.exe` (a folder build, for fast startup) and `dist/hallflame-windows.zip`. Logs go to `%APPDATA%\hallflame\logs`.
 

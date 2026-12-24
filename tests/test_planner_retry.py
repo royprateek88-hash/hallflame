@@ -12,6 +12,7 @@ from hallflame.agent import backends
 def _backend(responses):
     b = backends.GeminiBackend.__new__(backends.GeminiBackend)
     b.types, b.models, b._cooldown, b.config, b.name = types, ["a", "b"], {}, None, "gemini:a"
+    b._slow = {}
     calls = []
 
     async def generate_content(model, contents, config):

@@ -133,6 +133,7 @@ def test_agent_gate_and_flash(form, com):
 
 def test_drawing_layer_paints_on_screen(form, com):
     """The guide-mode overlay really draws (checks screen pixels for hallflame orange)."""
+    import ctypes
     import sys
 
     from PIL import ImageGrab
@@ -146,6 +147,9 @@ def test_drawing_layer_paints_on_screen(form, com):
     save = _find(snap, "ButtonControl", "Save")
     left, top, right, bottom = save.rect
     layer = DrawLayer()
+    layer.show()
+    app.processEvents()
+    ctypes.windll.user32.SetWindowDisplayAffinity(int(layer.winId()), 0)  # normally hidden from captures
     layer.shapes_changed.emit([Shape("box", left, top, right - left, bottom - top, "Click Save")])
     for _ in range(10):
         app.processEvents()

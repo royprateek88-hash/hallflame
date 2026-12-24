@@ -74,6 +74,25 @@ def exclude_from_capture(hwnd: int) -> bool:
         return False
 
 
+GWL_EXSTYLE = -20
+WS_EX_NOACTIVATE = 0x08000000
+
+
+def set_no_activate(hwnd: int, on: bool) -> None:
+    """Clicks on the window don't take the foreground (or keyboard focus) from the user's app. Set on the
+    HWND, not via Qt.WindowDoesNotAcceptFocus: changing Qt window flags recreates the native window."""
+    try:
+        user32 = ctypes.WinDLL("user32")
+        user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+        user32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.LONG)
+        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        want = (style | WS_EX_NOACTIVATE) if on else (style & ~WS_EX_NOACTIVATE)
+        if want != style:
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ctypes.c_long(want).value)
+    except (OSError, AttributeError) as exc:
+        log.info("can't change the pill's activation style: %s", exc)
+
+
 def capture_behind(x: int, y: int, w: int, h: int):
     """Screenshot of a screen area (physical pixels) as a QImage, or None. Windows excluded from capture
     (the pill) aren't in it, so this is what's *behind* the pill."""

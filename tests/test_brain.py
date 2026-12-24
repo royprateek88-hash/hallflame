@@ -477,11 +477,14 @@ def test_voice_never_answers_a_cancelled_call():
 
     lv = LiveVoice.__new__(LiveVoice)
     lv.non_blocking, lv._cancelled = True, set()
+    lv._pending_calls, lv._ran, lv._redone, lv._pending_updates, lv._turn_at = set(), {}, {}, [], None
+    lv._quiet_until = 0.0
     lv.settings = type("S", (), {"talk": "silent"})()
     s = Session()
     lv._session = s
     run(lv._replier(s, FC("a", "do_task"))("done: ok"))
     assert [r.id for r in s.responses] == ["a"] and s.responses[0].scheduling is not None
+    lv._quiet_until = 0.0  # (skip the moment the model gets to start on that answer)
     lv._cancelled.add("b")
     run(lv._replier(s, FC("b", "do_task"))("done: saved"))
     assert [r.id for r in s.responses] == ["a"], "cancelled call must not be answered (server closes with 1008)"
@@ -543,7 +546,7 @@ def test_instant_commands_skip_the_planner(tmp_path):
         await assistant.handle("press_keys", {"keys": "ctrl+s"}, rep)
         await assistant.handle("switch_to", {"title": "Excel"}, rep)
         assert agent.calls == [("open_app", {"name": "notepad"}), ("type_text", {"text": "hello"}),
-                               ("open_app", {"name": "https://youtube.com"}), ("hotkey", {"keys": "ctrl+s"}),
+                               ("open_url", {"url": "https://youtube.com"}), ("hotkey", {"keys": "ctrl+s"}),
                                ("focus_window", {"title": "Excel"})]
         assert out[1] == "typed 5 characters — verified"
         assert backend.seen == []
@@ -588,11 +591,11 @@ def test_open_app_switches_to_running_window(monkeypatch):
     windows = [(1, "notes.txt - Notepad"), (2, "Inbox - Google Chrome"), (3, "Downloads - File Explorer")]
     procs = {1: "notepad.exe", 2: "chrome.exe", 3: "explorer.exe"}
     monkeypatch.setattr(win32, "list_windows", lambda: windows)
-    monkeypatch.setattr(win32, "process_name", lambda h: procs[h])
+    monkeypatch.setattr(win32, "process_name", lambda h: procs.get(h, ""))
     monkeypatch.setattr(win32, "class_name", lambda h: "CabinetWClass")
     focused, launched = [], []
     monkeypatch.setattr(win32, "focus", lambda h: focused.append(h) or True)
-    monkeypatch.setattr(actions.subprocess, "Popen", lambda *a, **k: launched.append(a))
+    monkeypatch.setattr(win32, "shell_open", lambda *a, **k: launched.append(a) or 0)
     monkeypatch.setattr(actions.time, "sleep", lambda s: None)
 
     assert "already open" in actions.open_app("Notepad") and focused == [1]
@@ -729,7 +732,11 @@ def test_screen_feed_sends_changes_only():
 
     async def go():
         screenfeed.INTERVAL = 0.01
-        feed, s = ScreenFeed(Agent()), Session()
+        screenfeed.REREAD = 0  # always re-read the element list
+
+        async def peek():  # the frame comes from a quick capture of the front window
+            return frames.pop(0) if frames else jpeg((0, 0, 0))
+        feed, s = ScreenFeed(Agent(), peek=peek), Session()
         task = asyncio.create_task(feed.run(s))
         await asyncio.sleep(0.2)
         task.cancel()

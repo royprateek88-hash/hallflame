@@ -66,6 +66,25 @@ def _capture_crashes(log_dir) -> None:
         pass
 
 
+async def race_approval(fut: asyncio.Future, cancelled, poll: float = 0.1) -> bool | None:
+    """The user's Allow/Deny answer, or None as soon as cancelled() turns true (voice "stop", a new request,
+    Esc, quitting). Polls rather than awaiting fut alone: only some of those paths ever resolve fut."""
+    while not cancelled():
+        await asyncio.wait({fut}, timeout=poll)  # never cancels fut: decide() may still resolve it
+        if fut.done():
+            return fut.result()
+    return None
+
+
+def on_task_state(state: str, agent, watcher) -> None:
+    """A pause never outlives its task (the next one would start out waiting), and the mouse hook only
+    runs while a task does."""
+    if state != "working":
+        agent.paused.clear()
+        watcher.reset()
+    watcher.set_mouse_hook(state == "working")
+
+
 def main() -> None:
     _setup_logging()
     from PySide6.QtWidgets import QApplication
@@ -102,18 +121,32 @@ def main() -> None:
 
     loop = asyncio.new_event_loop()
     pending: dict[str, asyncio.Future] = {}
+    awaiting_user = threading.Event()  # an approval is open: moving to Allow/Deny isn't a takeover
 
     async def ask_approval(reason: str) -> bool:
+        """Allow/Deny on the pill. Settles as False the moment the task is cancelled or hallflame stops,
+        however that happened (voice "stop", a new request, Esc, Stop), and always clears the card + shard."""
         fut = loop.create_future()
         pending["approval"] = fut
+        awaiting_user.set()
         overlay.approval_requested.emit(reason)
         drawings.companion_changed.emit("approval", "")  # amber shard, paused at the target
-        return await fut
+        answer = None
+        try:
+            answer = await race_approval(fut, lambda: agent.cancel.is_set() or agent.stopped.is_set())
+            return bool(answer)
+        finally:
+            awaiting_user.clear()
+            if pending.get("approval") is fut:
+                pending.pop("approval")
+            overlay.approval_cancelled.emit()  # no-op if the click already closed it
+            if answer is None:
+                drawings.companion_changed.emit("idle", "")  # no amber "Waiting for you" left behind
 
     def decide(ok: bool) -> None:
         fut = pending.pop("approval", None)
         if fut and not fut.done():
-            drawings.companion_changed.emit("working", "")
+            drawings.companion_changed.emit("working" if ok else "idle", "")
             loop.call_soon_threadsafe(fut.set_result, ok)
 
     drawings = DrawLayer()
@@ -122,11 +155,12 @@ def main() -> None:
         overlay.status_changed.emit(text)
         drawings.status_changed.emit(text)  # errors/stops turn the companion pink
 
-    from hallflame.executor import win32
+    from hallflame.executor import startapps, win32
 
     win32.on_cursor_move = lambda x, y: drawings.cursor_moved.emit(float(x), float(y))
 
     def on_agent_state(s: str) -> None:
+        on_task_state(s, agent, watcher)
         overlay.state_changed.emit(s)
         drawings.glow_changed.emit(s == "working")  # edge glow while hallflame is in control
         # shard companion: Working while driving, Done check when the task lands
@@ -150,8 +184,10 @@ def main() -> None:
         on_net=lambda state, detail: overlay.net_changed.emit(state, detail))  # network icon
 
     def takeover(why: str) -> None:
-        if agent.task_running and not agent.cancel.is_set():
-            agent.cancel.set()
+        agent.paused.clear()
+        # (instant commands too: a long text being typed, or an Allow/Deny card)
+        if (agent.task_running or agent.asking or agent.acting.is_set()) and not agent.cancel.is_set():
+            agent.user_stop()
             decide(False)
             status(f"Stopped — {why}. Your turn.")
 
@@ -168,7 +204,8 @@ def main() -> None:
         voice.muted = m
 
     def stop_task() -> None:
-        agent.cancel.set()
+        agent.user_stop()
+        agent.paused.clear()
         decide(False)
         status("Stopped")
 
@@ -196,23 +233,30 @@ def main() -> None:
     overlay.orb.playback_level = lambda: voice.player.level  # the "hallflame is speaking" wave
     overlay.net_changed.emit(voice.health.state, voice.health.detail)
     overlay.show()
+    startapps.warm()  # read the Start-menu app list now (~1 s) so the first "open Calculator" is instant
     if settings.start_muted:
         overlay.mic.setChecked(True)  # emits toggled → voice.muted = True
 
     def pause() -> None:  # you grabbed the mouse: hold on until you let go
-        agent.paused.set()
+        logging.info("paused: the user moved the mouse")
+        agent.user_paused()
         drawings.companion_changed.emit("paused", "")  # hides the shard: you have the mouse
         status("Paused — you have the mouse")
 
     def unpause() -> None:
         agent.paused.clear()
-        drawings.companion_changed.emit("working", "")
+        if agent.task_running and not awaiting_user.is_set():
+            logging.info("resumed: the mouse is still")
+            drawings.companion_changed.emit("working", "")
 
-    def toggle_mic() -> None:  # Ctrl+Alt+Space
-        overlay.mic.toggled.emit(not voice.muted)
-        overlay.mic.setChecked(voice.muted)
+    def toggle_mic() -> None:  # Ctrl+Alt+Space, on the keyboard-hook thread: never touch widgets here
+        overlay.mic_toggle_requested.emit()
 
-    watcher = TakeoverWatcher(on_takeover=takeover, is_task_running=lambda: agent.task_running,
+    def watch_mouse() -> bool:
+        # guide mode and approvals WANT your mouse (follow the highlight, click Allow): that's no takeover
+        return agent.task_running and agent.mode != "guide" and not awaiting_user.is_set()
+
+    watcher = TakeoverWatcher(on_takeover=takeover, is_task_running=watch_mouse,
                               is_agent_busy=agent.agent_busy,
                               on_esc=lambda: voice.player.playing and voice.hush(),
                               on_pause=pause, on_resume=unpause, on_hotkey=toggle_mic)

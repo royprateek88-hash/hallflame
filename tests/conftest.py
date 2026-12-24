@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import time
@@ -15,6 +16,12 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
+
+
+def pytest_configure(config):
+    # Unit tests must never put anything on the real screen; only the desktop tests need it.
+    if "not desktop" in (config.option.markexpr or ""):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 class TestForm:

@@ -6,10 +6,10 @@ or follow-ups); the rest answer immediately.
 
 from __future__ import annotations
 
-import re
-
 import asyncio
 import logging
+import re
+import time
 from typing import Awaitable, Callable
 
 from hallflame.agent.core import Agent
@@ -17,20 +17,81 @@ from hallflame.agent.exact import exact_in_task, exact_text
 from hallflame.agent.planner import Planner
 from hallflame.agent.tools import INSTANT_TOOLS
 from hallflame.agent.workflows import Recorder, Store, replay
+from hallflame.safety import intent
 
 log = logging.getLogger(__name__)
 
 Reply = Callable[[str], Awaitable[None]]
 
+LOOK_LIMIT = 2.0  # seconds an instant command's answer waits for the fresh screen list
+NO_LOOK = ("volume_", "media_", "brightness_", "screenshot", "lock_pc", "sleep_pc")  # don't change the screen
+SOFT_STOP = 1.0  # seconds a replaced task gets to stop by itself before it is cancelled outright
 
 _CHAT_ONLY = re.compile(
-    r"^\s*(just\s+)?(chat|talk|converse|respond|reply|greet|small talk|say (hi|hello))"
-    r"(\s+(with|to)\s+(the\s+)?(user|me|them|him|her))?\s*[.!]?\s*$", re.IGNORECASE)
+    r"^\s*(just\s+)?(chat|talk|converse|respond|reply|greet|answer|small talk|say (hi|hello))"
+    r"(\s+(with|to))?(\s+the)?(\s+(user|me|them|him|her)('?s)?)?"
+    r"(\s+(greeting|greetings|question|message|hi|hello))?\s*[.!]?\s*$", re.IGNORECASE)
+# The voice model also hands over "tasks" that are really "wait / ask the user what they mean" (seen live:
+# 'user said "kya bhai", possibly needing assistance. Wait for further clarification').
+_CLARIFY = re.compile(
+    r"\bwait\s+(for\s+)?(further\s+|more\s+)?(clarification|instructions?)\b"
+    r"|\bask\s+(the\s+)?user\s+(to\s+clarify|what)\b"
+    r"|\b(request|intent|what (the user|they) wants?)\s+(is\s+)?(still\s+)?unclear\b", re.IGNORECASE)
+_GREETING = re.compile(r"^\s*(hi+|hello|hey+|yo|namaste|kya bhai|good (morning|afternoon|evening))[\s!.,]*$",
+                       re.IGNORECASE)
+
+
+_ACTION = re.compile(r"\b(open|go to|find|look up|fill|click|search|type|write|send|book|order|play|check|read|"
+                     r"close|switch|create|delete|download)\b", re.IGNORECASE)
+
+
+# …only when it's about the user from the start: "Launch Spotify and ask the user what to play" is work.
+_ABOUT_USER = re.compile(r"\s*(the\s+|what\s+(the\s+)?)?(user|they|request|intent|wait|ask|clarify|unclear)\b", re.IGNORECASE)
 
 
 def is_chat_only(task: str) -> bool:
     """A "task" that's really just conversation (no app, no screen work)."""
-    return bool(_CHAT_ONLY.match(task or ""))
+    task = task or ""
+    return bool(_CHAT_ONLY.match(task) or _GREETING.match(task)
+                or (_ABOUT_USER.match(task) and _CLARIFY.search(task) and not _ACTION.search(task)))
+
+
+# Words that ask for text to be typed. Without one, short words spoken TO hallflame ("hey", "ok thanks")
+# are conversation: seen live, a greeting was typed (then pasted) into whatever app was in front.
+_DICTATE = re.compile(r"\b(type|typing|write|enter|fill|put|paste|search|dictate|likh\w*|daal\w*|bhar\w*)\b"
+                      r"|टाइप|लिख", re.IGNORECASE)
+_CHATTER = {"hey", "hi", "hello", "ok", "okay", "thanks", "thank you", "thank you so much", "haan", "kya bhai",
+            "yes", "no", "hmm", "bye", "good morning", "good night"}
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", (text or "").lower()))
+
+
+def is_chatter_typing(text: str, heard: str, recent: str = "") -> bool:
+    """The model wants to type exactly what the user just said to it, and nothing asked for typing."""
+    t = _words(text)
+    if not t or not heard or _DICTATE.search(recent or "") or _DICTATE.search(heard):
+        return False  # a dictation request may span turns ("type something" → "what?" → "hello there")
+    return t == _words(heard) and (len(t.split()) <= 3 or t in _CHATTER)
+
+
+def rule_text(recent: str, said: str, fallback: str = "", current: bool = True) -> str:
+    """What hard rules (don't save / only close when asked) are checked against.
+
+    One utterance per line, oldest first. `said` is written by the model, which can paraphrase "minimize
+    this" into "close this", so it only counts when the user's latest words don't settle the matter: no
+    transcript for this turn yet (`current` False), or words the rules can't read (Devanagari, slang).
+    """
+    lines = [x.strip() for x in intent.clean(recent).splitlines() if x.strip()]
+    if said.strip() and not (current and lines and intent.decides(lines[-1])):
+        lines.append(intent.clean(said).strip())
+    # "close this" ... "minimize this": the newer request ends the older permission to close.
+    for i in range(len(lines) - 1, -1, -1):
+        if intent.WANTS_MINIMIZE.search(lines[i]) and not intent.WANTS_CLOSE.search(lines[i]):
+            lines = [x for x in lines[:i] if not intent.WANTS_CLOSE.search(x)] + lines[i:]
+            break
+    return "\n".join(lines) or fallback
 
 
 class Assistant:
@@ -42,21 +103,36 @@ class Assistant:
         planner.recorder = self.recorder
         self._task: asyncio.Task | None = None
         self.on_action = lambda: None  # called after each instant command (the screen feed takes a fresh look)
+        # Optional: after an instant command, read the screen and return what changed (e.g. the new numbered
+        # list). It rides inside the tool response, so the voice model sees the result without a separate
+        # message that would interrupt its turn.
+        self.look_after: Callable[[], Awaitable[str]] | None = None
         self.shown = lambda: None      # the snapshot whose numbered list the voice model last saw
         self.user_words = ""           # what the user actually typed/said (keeps dictated text exact)
+        self.stops = 0                 # how often the user said "stop" (a request started before it must not run)
+        self.active = 0                # tool calls being handled right now (the screen feed stays out of the way)
 
     @property
     def busy(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    async def handle(self, name: str, args: dict, reply: Reply) -> None:
-        """Run a voice tool call; `reply(result)` is awaited exactly once with the result text."""
+    async def handle(self, name: str, args: dict, reply: Reply, *, heard: str | None = None,
+                     recent: str | None = None, cancelled: Callable[[], bool] = lambda: False) -> None:
+        """Run a voice tool call; `reply(result)` is awaited exactly once with the result text.
+
+        `heard` = the user's words when this call arrived (a snapshot: the live transcript moves on while the
+        call waits), `recent` = their last few utterances, `cancelled()` = the server withdrew the call.
+        """
+        heard = self.user_words if heard is None else heard
+        recent = heard if recent is None else recent
+        stops = self._stop_count()
+        self.active += 1
         try:
             if name == "do_task":
-                task = exact_in_task(str(args.get("task", "")), self.user_words)
-                await self._start(self._do_task(task, str(args.get("mode", "do"))), reply)
+                task = exact_in_task(str(args.get("task", "")), heard)
+                await self._start(self._do_task(task, str(args.get("mode", "do")), heard), reply, stops)
             elif name == "run_workflow":
-                await self._start(self._run_workflow(str(args.get("name", ""))), reply)
+                await self._start(self._run_workflow(str(args.get("name", ""))), reply, stops)
             elif name == "add_to_task":
                 if self.busy:
                     self.agent.add_instruction(str(args.get("text", "")))
@@ -64,29 +140,40 @@ class Assistant:
                 else:
                     await reply("no task is running; use do_task instead")
             elif name == "stop_task":
+                self.stops += 1
                 self.agent.cancel.set()
-                await reply("cancelling" if self.busy else "nothing was running")
+                # (this call is one of the active ones)
+                await reply("cancelling" if self.busy or self.active > 1 else "nothing was running")
             elif name == "save_workflow":
                 await reply(self._save(str(args.get("name", ""))))
             elif name == "list_workflows":
                 names = self.store.names()
                 await reply("saved routines: " + ", ".join(names) if names else "no saved routines yet")
             elif name in INSTANT_TOOLS:
-                await reply(await self._instant(name, args))
+                await reply(await self._instant(name, args, heard, recent, cancelled, stops))
             else:
                 await reply(f"error: unknown tool {name}")
         except Exception as exc:  # never leave the voice model waiting
             log.exception("tool %s failed", name)
             await reply(f"error: {type(exc).__name__}: {exc}")
+        finally:
+            self.active -= 1
 
-    async def _instant(self, name: str, args: dict) -> str:
+    async def _instant(self, name: str, args: dict, heard: str = "", recent: str = "",
+                       cancelled: Callable[[], bool] = lambda: False, stops: int | None = None) -> str:
         """One-step commands straight from the voice model: no planner, no screenshots."""
         await self._replace_running("a new command")
+        if stops is not None and self._stop_count() != stops:
+            return "cancelled: the user said stop"
+        self.agent.cancel.clear()  # here, not later: a "stop" during the reads below must stick
         tool = INSTANT_TOOLS[name]
         args = dict(args)
         said = str(args.pop("said", "") or "")
         if "text" in args:  # the model may miscopy dictated text: use the user's exact words when it does
-            args["text"] = exact_text(str(args["text"]), self.user_words or said)
+            if name in ("type_here", "type_in") and is_chatter_typing(str(args["text"]), heard or said, recent):
+                return ("not typed: the user was talking to you, not dictating text. "
+                        "Reply by voice; type only when they ask you to type or write something.")
+            args["text"] = exact_text(str(args["text"]), heard or said)
         if name == "click_mark":  # a number from the screen update the model was shown
             resolved = await self._resolve_mark(int(args.get("mark", -1)))
             if isinstance(resolved, str):
@@ -96,18 +183,58 @@ class Assistant:
             url = str(args.pop("url", "")).strip()
             if url and "://" not in url:
                 url = "https://" + url
-            args = {"name": url}
-        self.agent.cancel.clear()
-        self.agent.task_text = said or f"{name} {args}"
-        if tool in ("type_text", "hotkey"):  # these act on the window the user is in; give the screen a look
+            args = {"url": url}
+        # type_text's safety check needs the right window title (typing into a shell asks first). Reading
+        # the whole tree for that took 0.3-8 s, so only re-read when the front window isn't the one we have.
+        # hotkey needs no snapshot at all.
+        if tool == "type_text" and not self._snapshot_is_front():
             await self.agent.observe(with_screenshot=False)
+        if cancelled():  # withdrawn by the server while we waited: it must not run
+            return "cancelled: the request was withdrawn"
+        self.agent.task_text = rule_text(recent, said, f"{name} {args}", current=bool(heard))
         result = await self.agent.call(tool, args)
-        self.on_action()
         if self.recorder:
-            self.recorder.start(f"{name} {args}")
+            self.recorder.start(f"{name} {args}", rules=self.agent.task_text)
             self.recorder.record(tool, args, result)
-            self.recorder.finish(not result.startswith(("error", "denied", "warning")))
+            # a slow open_app is a "warning" but did run (Recorder keeps it too)
+            self.recorder.finish(not result.startswith(("error", "denied", "blocked", "cancelled", "stopped", "paused"))
+                                 and (tool == "open_app" or not result.startswith("warning")))
+        if result.startswith(("cancelled", "stopped")):
+            self.on_action()
+        elif tool.startswith(NO_LOOK):
+            pass  # the screen didn't change: "next song" shouldn't wait for a screen read
+        elif self.look_after is not None:
+            try:  # (a cancelled look is safe: the reading itself is shielded and finishes on its own)
+                result += await asyncio.wait_for(self.look_after(), LOOK_LIMIT)
+            except asyncio.TimeoutError:  # a frozen app: answer now, the feed sends the screen when it can
+                self.on_action()
+        else:
+            self.on_action()
         return result
+
+    def _front(self) -> tuple[int | None, str]:
+        """The window the user is in, and its title (a microsecond win32 read, no UIA walk)."""
+        try:
+            from hallflame.executor import win32
+
+            hwnd = win32.target_window()
+            return hwnd, win32._title(hwnd) if hwnd else ""
+        except Exception:  # noqa: BLE001 - unknown → callers fall back to a full read
+            return None, ""
+
+    def _snapshot_is_front(self) -> bool:
+        snap = self.agent.last_snapshot
+        if snap is None or snap.hwnd is None:
+            return False
+        hwnd, title = self._front()
+        return snap.hwnd == hwnd and snap.window_title == title
+
+    def _fresh_snapshot(self) -> bool:
+        """The agent's latest reading is under ~1 s old, newer than the last action, of the front window."""
+        snap = self.agent.last_snapshot
+        taken = getattr(self.agent, "snapshot_time", 0.0)
+        return (snap is not None and time.monotonic() - taken < 1.2
+                and taken > getattr(self.agent, "last_action_end", 0.0) and self._front()[0] == snap.hwnd)
 
     async def _resolve_mark(self, mark: int) -> int | str:
         """Map a number from the list the model SAW to the same element on the screen NOW.
@@ -119,7 +246,8 @@ class Assistant:
         el = shown.elements.get(mark) if shown is not None else None
         if el is None:
             return f"error: there's no [{mark}] in the latest screen update — look at the screen again"
-        await self.agent.observe(with_screenshot=False)
+        if not self._fresh_snapshot():  # a just-taken reading (e.g. the one after the last action) will do
+            await self.agent.observe(with_screenshot=False)
         now = self.agent.last_snapshot
         if now is None or now.hwnd != shown.hwnd:
             title = now.window_title if now is not None else "another window"
@@ -133,22 +261,47 @@ class Assistant:
         return best.id
 
     async def _replace_running(self, why: str) -> None:
-        """A new request replaces the running task instead of queueing behind it."""
-        if not self.busy:
+        """A new request replaces the running task instead of queueing behind it.
+
+        The old task must be truly gone before anyone clears agent.cancel: cancelling is cooperative, and a
+        planner stuck in a slow model call (seen: 5-30 s) would otherwise wake up to a cleared flag and keep
+        clicking next to the new task. So: ask it to stop, give it a moment, then cancel it outright.
+        """
+        task = self._task
+        if getattr(self.agent, "asking", False) and (task is None or task.done()):
+            # An old command (from before a reconnect) is still waiting for Allow/Deny: this replaces it.
+            self.agent.cancel.set()
+            for _ in range(20):
+                if not self.agent.asking:
+                    break
+                await asyncio.sleep(0.05)
+        if task is None or task.done():
             return
         log.info("cancelling the running task for %s", why)
         self.agent.cancel.set()
-        try:
-            await asyncio.wait_for(asyncio.shield(self._task), timeout=5)
-        except (asyncio.TimeoutError, Exception):  # noqa: BLE001
-            pass
+        done, _ = await asyncio.wait({task}, timeout=SOFT_STOP)
+        if not done:
+            log.info("the running task didn't stop within %.1fs; cancelling it outright", SOFT_STOP)
+            task.cancel()
+            await asyncio.wait({task}, timeout=3)
 
-    async def _start(self, coro, reply: Reply) -> None:
+    def _stop_count(self) -> int:
+        return self.stops + getattr(self.agent, "user_stops", 0)  # by voice + by Stop button / double Esc
+
+    async def _start(self, coro, reply: Reply, stops: int | None = None) -> None:
         await self._replace_running("a new request")
+        if stops is not None and self._stop_count() != stops:  # "stop" arrived while the old task was ending
+            coro.close()
+            await reply("cancelled: the user said stop")
+            return
 
         async def run():
             try:
                 result = await coro
+            except asyncio.CancelledError:  # replaced by a newer request: the voice model still gets an answer
+                log.info("task result: cancelled (replaced by a new request)")
+                await reply("cancelled: replaced by a new request")
+                raise
             except Exception as exc:
                 log.exception("task failed")
                 result = f"error: {type(exc).__name__}: {exc}"
@@ -157,14 +310,15 @@ class Assistant:
             await reply(result)
 
         self._task = asyncio.create_task(run())
+        await asyncio.sleep(0)  # let it begin: a follow-up handled right after this must not be reset by its start
 
-    async def _do_task(self, task: str, mode: str) -> str:
+    async def _do_task(self, task: str, mode: str, heard: str = "") -> str:
         log.info("do_task (%s): %s", mode, task)
         if is_chat_only(task):
             # The voice model sometimes hands plain conversation to the task brain ("chat with user"); that
             # started a screen task that grabbed windows for nothing. Talk instead.
             return "not started: that's conversation, not PC work. Just answer the user by voice."
-        return await self.planner.run(task, mode=mode)
+        return await self.planner.run(task, mode=mode, heard=heard)
 
     async def _run_workflow(self, name: str) -> str:
         wf = self.store.load(name)
@@ -179,8 +333,10 @@ class Assistant:
         # The screen changed since it was recorded: let the planner finish the job.
         log.info("replay failed (%s); falling back to the planner", report)
         self.agent.status("Routine didn't match the screen — figuring it out")
+        # rules: the report may say "didn't ask to close", which must not read as permission to close
         return await self.planner.run(f"{wf.task}\n(Replaying the saved routine failed at: {report}. "
-                                      "Check what is already done on screen and finish the rest.)")
+                                      "Check what is already done on screen and finish the rest.)",
+                                      rules=wf.rules or wf.task)
 
     def _save(self, name: str) -> str:
         wf = self.recorder.last_success

@@ -30,6 +30,15 @@ def profiles(user_data: Path = USER_DATA) -> list[dict]:
             for d, info in cache.items()]
 
 
+def last_used(user_data: Path = USER_DATA) -> str:
+    """The profile Chrome opens by itself: Local State profile.last_used, else "Default"."""
+    try:
+        state = json.loads((user_data / "Local State").read_text(encoding="utf-8"))
+        return state.get("profile", {}).get("last_used") or "Default"
+    except (OSError, ValueError, AttributeError):
+        return "Default"
+
+
 def match_profile(query: str, available: list[dict]) -> dict | None:
     q = query.lower().strip()
     for key in ("name", "email", "dir"):
@@ -42,12 +51,18 @@ def match_profile(query: str, available: list[dict]) -> dict | None:
     return None
 
 
-def open_profile(query: str, url: str = "") -> str:
+def open_profile(query: str, url: str = "", user_data: Path | None = None) -> str:
+    """Open Chrome in a profile; an empty `query` means the last used one."""
     exe = chrome_exe()
     if exe is None:
         return "error: Chrome is not installed in the usual locations"
-    available = profiles()
-    p = match_profile(query, available)
+    user_data = user_data or USER_DATA
+    available = profiles(user_data)
+    if not query.strip():
+        d = last_used(user_data)
+        p = next((x for x in available if x["dir"] == d), {"dir": d, "name": d, "email": ""})
+    else:
+        p = match_profile(query, available)
     if p is None:
         names = ", ".join(f'"{x["name"]}"' for x in available) or "none found"
         return f"error: no Chrome profile matches '{query}'. Profiles: {names}"

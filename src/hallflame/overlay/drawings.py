@@ -11,7 +11,9 @@ The companion only shows while hallflame is driving (or briefly after, for Done/
 rest the flame pill is the whole UI, so nothing extra sits in screenshots or in your way.
 
 Shapes use physical screen pixels (what UI Automation reports); they're converted to Qt's
-logical pixels here. Each shape can expire on its own (ttl seconds).
+logical pixels here. Each shape can expire on its own (ttl seconds). The layer covers the monitor
+hallflame is acting on and moves with the companion (or the newest shapes) to another monitor.
+The layer is left out of screenshots, so the planner never sees hallflame's own drawings.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ ERROR_SECONDS = 2.4
 TRAIL_SECONDS = 0.30   # how much flight history the dotted trail shows
 LINGER_SECONDS = 1.0   # the shard stays this long after hallflame last moved the cursor
 NEAR_PX = 8            # ...and only while the real cursor is still at its tip (else you took the mouse)
+FLIGHT_GRACE = 0.12    # mid-flight the cursor runs ahead of the (sparse, queued) samples: don't test the tip
 FAST_MS, SLOW_MS = 16, 120  # timer: ~60 fps while something moves, a cheap check otherwise
 GLOW_FADE = 0.35
 
@@ -70,9 +73,13 @@ class DrawLayer(QWidget):
         self._last_drive = 0.0        # when hallflame last moved the cursor
         self._comp_rect = QRectF()    # area the companion last painted (repaint only that)
         self._was_visible = False
-        screen = QGuiApplication.primaryScreen()
-        self.setGeometry(screen.geometry())
-        self._dpr = screen.devicePixelRatio() or 1.0
+        self._excluded = False        # kept out of screen capture yet?
+        self._screen = None
+        self._origin = (0.0, 0.0)     # the monitor's top-left, physical px
+        self._dpr = 1.0
+        self._use_screen(QGuiApplication.primaryScreen())
+        QGuiApplication.instance().screenRemoved.connect(
+            lambda s: s is self._screen and self._use_screen(QGuiApplication.primaryScreen()))
         self.shapes_changed.connect(self._set)
         self.glow_changed.connect(self._set_glow)
         self.cursor_moved.connect(self._move_companion)
@@ -80,10 +87,50 @@ class DrawLayer(QWidget):
         self.status_changed.connect(self._on_status)
         self._timer = QTimer(self, interval=FAST_MS, timeout=self._tick)
 
+    # ---------------------------------------------------------------- monitors
+
+    def _use_screen(self, screen) -> None:
+        """Cover this monitor. Qt places each screen at its physical top-left and scales only its size, so
+        physical px map to the layer as (p - origin) / dpr."""
+        if screen is None or screen is self._screen:
+            return
+        self._screen = screen
+        g = screen.geometry()
+        self._origin = (float(g.x()), float(g.y()))
+        self._dpr = screen.devicePixelRatio() or 1.0
+        self.setGeometry(g)
+        self._comp_rect = QRectF()
+        self.update()
+
+    @staticmethod
+    def _screen_at(x: float, y: float):
+        for screen in QGuiApplication.screens():
+            g, dpr = screen.geometry(), screen.devicePixelRatio() or 1.0
+            if g.x() <= x < g.x() + g.width() * dpr and g.y() <= y < g.y() + g.height() * dpr:
+                return screen
+        return None
+
+    def _follow(self, x: float, y: float) -> None:
+        """hallflame is acting at (x, y): make sure the layer is on that monitor."""
+        self._use_screen(self._screen_at(x, y))
+
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        if not self._excluded and QGuiApplication.platformName() == "windows":
+            from hallflame.overlay.glass import exclude_from_capture
+
+            # like the pill: out of screenshots, or the planner would see (and misread) its own shard and glow
+            self._excluded = True
+            exclude_from_capture(int(self.winId()))
+
     # ---------------------------------------------------------------- state
 
     def _set(self, shapes: list) -> None:
         self._shapes = list(shapes)
+        for s in self._shapes:  # the newest guide/click shapes say which monitor hallflame works on
+            if s.kind != "ripple" or self._comp_pos is None:
+                self._follow(s.x, s.y)
+                break
         self._refresh()
 
     def _set_glow(self, on: bool) -> None:
@@ -105,11 +152,15 @@ class DrawLayer(QWidget):
                 target = max(-MAX_TILT, min(MAX_TILT, angle))
                 self._comp_tilt += (target - self._comp_tilt) * 0.35
                 self._comp_scale = min(1.12, self._comp_scale + 0.02)
+        before = self._screen
+        self._follow(x, y)
+        if self._screen is not before:
+            self._comp_history = []  # a trail across monitors would be drawn in the wrong place
         self._comp_pos = (x, y)
         self._last_drive = now
         self._comp_history.append((x, y, now))
         self._comp_history = [h for h in self._comp_history if now - h[2] <= TRAIL_SECONDS]
-        if self._comp_state in ("idle", "done", "error"):
+        if self._comp_state in ("idle", "done", "error", "stopped"):
             self._comp_state, self._comp_label, self._comp_since = "working", "", now
         if not self._was_visible:
             self._refresh()  # first sample shows the layer; after that the timer repaints just the cursor area
@@ -123,6 +174,8 @@ class DrawLayer(QWidget):
             self._refresh()
             return
         if state == "idle":
+            if self._comp_state in ("done", "error", "stopped") and now < self._comp_until:
+                return  # let the check / error / stop linger; _tick retires it
             # A task just landed: show the check, unless it ended in an error/stop.
             if self._comp_state == "working" and self._comp_pos is not None \
                     and now > self._error_until:
@@ -133,7 +186,7 @@ class DrawLayer(QWidget):
                 return
         elif state == "done":
             self._comp_until = now + DONE_SECONDS
-        elif state == "error":
+        elif state in ("error", "stopped"):
             self._comp_until = now + ERROR_SECONDS
             self._error_until = self._comp_until
         if state != self._comp_state:
@@ -142,12 +195,22 @@ class DrawLayer(QWidget):
         self._refresh()
 
     def _on_status(self, text: str) -> None:
-        low = text.lower()
-        if any(w in low[:32] for w in ("error", "failed", "couldn't", "stopped")):
-            if self._comp_pos is not None:
-                self._set_companion("error", text if len(text) <= 42 else "Something went wrong")
-            else:
-                self._error_until = time.monotonic() + ERROR_SECONDS
+        # matched at the start only: 'Clicking "Failed downloads"' is progress, not a failure
+        low = text.lower().lstrip()
+        if low.startswith("stopped"):
+            state, label = "stopped", "Stopped"  # you stopped it: neutral, not an error
+        elif low.startswith(("couldn't", "could not")):
+            state, label = "error", "Couldn't finish"
+        elif low.startswith("failed"):
+            state, label = "error", "Failed"
+        elif low.startswith("error"):
+            state, label = "error", "Error"
+        else:
+            return
+        if self._comp_pos is not None:
+            self._set_companion(state, label)
+        else:
+            self._error_until = time.monotonic() + ERROR_SECONDS
 
     def _companion_visible(self, now: float) -> bool:
         """The shard shows only right where hallflame is driving: during a flight, up to LINGER_SECONDS after
@@ -155,11 +218,13 @@ class DrawLayer(QWidget):
         tip, so there's never a second cursor left on screen."""
         if self._comp_pos is None or self._comp_state == "idle":
             return False
-        if self._comp_state in ("done", "error"):
+        if self._comp_state in ("done", "error", "stopped"):
             if now >= self._comp_until:
                 return False
         elif self._comp_state not in ("approval", "waiting") and now - self._last_drive > LINGER_SECONDS:
             return False
+        if now - self._last_drive < FLIGHT_GRACE:
+            return True  # still flying: the real cursor is ahead of the last sample, and that's fine
         return self._cursor_at_tip()
 
     def _cursor_at_tip(self) -> bool:
@@ -174,23 +239,31 @@ class DrawLayer(QWidget):
     def _animating(self, now: float) -> bool:
         """Something on the layer is moving (needs ~60 fps); otherwise a slow, paint-free tick is enough."""
         return (bool(self._comp_history) or now - self._last_drive < LINGER_SECONDS
-                or self._comp_state in ("done", "error")
+                or self._comp_state in ("done", "error", "stopped")
                 or any(s.kind == "ripple" for s in self._shapes)
                 or (self._glow and now - self._glow_t0 < GLOW_FADE))
 
-    def _refresh(self) -> None:
+    def _refresh(self, dirty: QRectF | None = None) -> None:
+        """Show / hide the layer for the current state and repaint: all of it, or just `dirty` when only the
+        companion changed on a layer that was already up."""
         now = time.monotonic()
         visible = self._companion_visible(now)
         self._was_visible = visible
         active = bool(self._shapes) or self._glow or visible
-        self.setVisible(active)
+        was_shown = self.isVisible()
+        if active != was_shown:
+            self.setVisible(active)
         if active:
             self._timer.setInterval(FAST_MS if self._animating(now) else SLOW_MS)
             if not self._timer.isActive():
                 self._timer.start()
         else:
             self._timer.stop()
-        self.update()  # state changes are rare: one full repaint is fine
+        if dirty is not None and was_shown and active:
+            if not dirty.isEmpty():
+                self.update(dirty.toAlignedRect())
+        else:
+            self.update()  # state changes are rare: one full repaint is fine
 
     def _companion_area(self) -> QRectF:
         """Everything the companion may paint: shard, state pill (either side) and the spark trail."""
@@ -208,14 +281,20 @@ class DrawLayer(QWidget):
         # settle upright and back to rest size once the flight is over
         self._comp_tilt *= 0.82
         self._comp_scale += (1.0 - self._comp_scale) * 0.18
-        if self._comp_state in ("done", "error") and now >= self._comp_until:
+        if self._comp_state in ("done", "error", "stopped") and now >= self._comp_until:
             self._comp_state, self._comp_label = "idle", ""
         visible = self._companion_visible(now)
-        if len(alive) != len(self._shapes) or visible != self._was_visible:
+        if len(alive) != len(self._shapes):
             self._shapes = alive
             self._refresh()
             if not visible:
                 self._comp_rect = QRectF()
+            return
+        if visible != self._was_visible:
+            # only the companion appeared / went: repaint its area, not the whole screen
+            dirty = self._comp_rect
+            self._comp_rect = self._companion_area() if visible else QRectF()
+            self._refresh(dirty.united(self._comp_rect))
             return
         animating = self._animating(now)
         want = FAST_MS if animating else SLOW_MS
@@ -238,8 +317,8 @@ class DrawLayer(QWidget):
             self.update(dirty.toAlignedRect())
 
     def _pt(self, x: float, y: float) -> QPointF:
-        g = self.geometry()
-        return QPointF(x / self._dpr - g.x(), y / self._dpr - g.y())
+        """Physical screen px -> this layer's logical px."""
+        return QPointF((x - self._origin[0]) / self._dpr, (y - self._origin[1]) / self._dpr)
 
     # ---------------------------------------------------------------- painting
 
@@ -285,7 +364,7 @@ class DrawLayer(QWidget):
         tip = self._pt(*self._comp_pos)
         # fade out over the last moments of a done/error linger
         alpha = 1.0
-        if self._comp_state in ("done", "error"):
+        if self._comp_state in ("done", "error", "stopped"):
             alpha = min(1.0, max(0.0, (self._comp_until - now) / 0.35))
         dots = []
         history = self._comp_history[:-1]  # newest point is the shard itself
