@@ -1,9 +1,10 @@
-"""hallflame's shard companion — a faceted crystal arrowhead that rides the cursor.
+"""hallflame's mark on your cursor: a coloured halo around the real pointer, and one word next to it.
 
-Chosen by Roy from four directions (orbit / firefly / reticle / shard). Sharp and geometric:
-four flat facets in hallflame's amber -> orange -> magenta, a bright spark at the centre
-where the facets meet, spark trail, dark glass state pill. The shard's point is the hotspot
-on the real cursor; it tilts hard into flight and settles as it lands.
+There is no second cursor. Windows always draws its own pointer on top of everything, so an arrow of our own
+under it looked like a doubled, broken cursor; a ring around it works with every pointer shape (arrow, text
+beam, hand). The arrow below is only for guide mode, where it points at a spot your pointer isn't at.
+
+Orange = working, amber = needs you, green = done, red = didn't work, grey = stopped.
 """
 
 from __future__ import annotations
@@ -11,237 +12,143 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QPainter, QPainterPath, QPen, QPolygonF,
+                           QRadialGradient)
 
-# state -> facet colours (tip, right, base, left)
-_FACETS = {
-    "idle":      ((255, 196, 64), (255, 116, 26), (232, 52, 96), (255, 150, 80)),
-    "listening": ((255, 196, 64), (255, 116, 26), (232, 52, 96), (255, 150, 80)),
-    "thinking":  ((255, 196, 64), (255, 116, 26), (232, 52, 96), (255, 150, 80)),
-    "working":   ((255, 196, 64), (255, 116, 26), (232, 52, 96), (255, 150, 80)),
-    "speaking":  ((255, 196, 64), (255, 116, 26), (232, 52, 96), (255, 150, 80)),
-    "done":      ((255, 196, 64), (255, 116, 26), (232, 52, 96), (255, 150, 80)),
-    "paused":    ((255, 224, 130), (242, 166, 0), (212, 138, 0), (255, 205, 90)),
-    "approval":  ((255, 224, 130), (242, 166, 0), (212, 138, 0), (255, 205, 90)),
-    "waiting":   ((255, 224, 130), (242, 166, 0), (212, 138, 0), (255, 205, 90)),
-    "error":     ((255, 150, 170), (227, 54, 90), (190, 24, 60), (255, 110, 140)),
-    "stopped":   ((228, 228, 233), (161, 161, 172), (113, 113, 125), (200, 200, 208)),  # you stopped it: calm
-}
-DOT = {"paused": (242, 166, 0), "approval": (242, 166, 0), "waiting": (242, 166, 0),
-       "error": (227, 54, 90), "done": (31, 169, 113), "stopped": (161, 161, 170)}
-DEFAULT_DOT = (255, 122, 26)
-LABELS = {"listening": "Listening", "thinking": "Thinking", "working": "Working",
-          "paused": "Paused", "approval": "Waiting for you", "waiting": "Waiting for you",
-          "error": "Error", "done": "Done", "stopped": "Stopped"}
-
-# shard geometry, point at the origin: right, base, left corners and the facet centre
-_RIGHT, _BASE, _LEFT, _MID = (22.0, 10.0), (16.0, 27.0), (4.0, 22.0), (11.0, 14.0)
+COLORS = {"working": (255, 112, 24), "approval": (232, 144, 8), "done": (22, 163, 74), "error": (225, 48, 72),
+          "stopped": (113, 113, 122)}
+WORDS = {"working": "Working", "approval": "Your OK?", "done": "Done", "error": "Didn't work", "stopped": "Stopped"}
+RADIUS = 19.0            # halo radius, logical px
+CENTER = (4.0, 7.0)      # the middle of a Windows arrow, from its tip
+CHIP_H = 22.0
+CHIP_AT = (28.0, 18.0)   # the chip's corner, from the tip
+ARROW = ((0.0, 0.0), (27.0, 10.5), (15.2, 15.2), (10.5, 27.0))
 
 
 def _rgba(rgb: tuple[int, int, int], alpha: float) -> QColor:
     return QColor(rgb[0], rgb[1], rgb[2], max(0, min(255, round(255 * alpha))))
 
 
-def shard_path(scale: float = 1.0) -> QPainterPath:
-    """The shard outline, point at the origin, body down-right of it."""
-    k = scale
-    path = QPainterPath(QPointF(0, 0))
-    for x, y in (_RIGHT, _BASE, _LEFT):
-        path.lineTo(x * k, y * k)
+def ui_font(px: int) -> QFont:
+    font = QFont()
+    font.setFamilies(["Segoe UI Variable Text", "Segoe UI"])
+    font.setPixelSize(px)
+    font.setWeight(QFont.DemiBold)
+    return font
+
+
+def paint_halo(p: QPainter, tip: QPointF, state: str = "working", t: float = 0.0, alpha: float = 1.0,
+               age: float = 1.0) -> None:
+    """The ring around the pointer whose hotspot is at `tip`. `age` = seconds since this state began."""
+    if alpha <= 0:
+        return
+    rgb = COLORS.get(state, COLORS["working"])
+    c = QPointF(tip.x() + CENTER[0], tip.y() + CENTER[1])
+    grow = 1 - (1 - min(1.0, age / 0.22)) ** 3  # it opens up rather than popping in
+    r = RADIUS * (0.55 + 0.45 * grow)
+    alpha *= grow
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    glow = QRadialGradient(c, r * 1.6)
+    glow.setColorAt(0.0, _rgba(rgb, 0.36 * alpha))
+    glow.setColorAt(0.62, _rgba(rgb, 0.16 * alpha))
+    glow.setColorAt(1.0, _rgba(rgb, 0.0))
+    p.setPen(Qt.NoPen)
+    p.setBrush(glow)
+    p.drawEllipse(c, r * 1.6, r * 1.6)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(255, 255, 255, round(205 * alpha)), 4.6))  # a light rim: readable on any page
+    p.drawEllipse(c, r, r)
+    if state == "working":  # a light runs around the ring
+        p.setPen(QPen(_rgba(rgb, 0.34 * alpha), 2.6))
+        p.drawEllipse(c, r, r)
+        sweep = QConicalGradient(c, -(t * 300) % 360)
+        sweep.setColorAt(0.0, _rgba(rgb, alpha))
+        sweep.setColorAt(0.5, _rgba(rgb, 0.0))
+        sweep.setColorAt(0.999, _rgba(rgb, 0.0))
+        sweep.setColorAt(1.0, _rgba(rgb, alpha))
+        p.setPen(QPen(QBrush(sweep), 2.8))
+        p.drawEllipse(c, r, r)
+    else:
+        pulse = 0.72 + 0.28 * math.cos(t * 4.2) if state == "approval" else 1.0
+        p.setPen(QPen(_rgba(rgb, alpha * pulse), 2.8))
+        p.drawEllipse(c, r, r)
+        if state == "done" and age < 0.55:  # landed: one ring spreads out
+            k = age / 0.55
+            p.setPen(QPen(_rgba(rgb, 0.55 * (1 - k) * alpha), 2))
+            p.drawEllipse(c, r + 12 * k, r + 12 * k)
+    p.restore()
+
+
+def chip_rect(p: QPainter, tip: QPointF, word: str, bounds: QRectF | None = None) -> QRectF:
+    """Where the word goes: right below the pointer, flipped to stay on the screen."""
+    p.setFont(ui_font(12))
+    w = p.fontMetrics().horizontalAdvance(word) + 18
+    x, y = tip.x() + CHIP_AT[0], tip.y() + CHIP_AT[1]
+    if bounds is not None:
+        if x + w > bounds.right() - 4:
+            x = tip.x() + CENTER[0] - (CHIP_AT[0] - CENTER[0]) - w
+        if y + CHIP_H > bounds.bottom() - 4:
+            y = tip.y() + CENTER[1] - (CHIP_AT[1] - CENTER[1]) - CHIP_H
+    return QRectF(x, y, w, CHIP_H)
+
+
+def paint_chip(p: QPainter, tip: QPointF, state: str, text: str = "", alpha: float = 1.0,
+               bounds: QRectF | None = None) -> None:
+    word = text or WORDS.get(state, "")
+    if not word or alpha <= 0:
+        return
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    r = chip_rect(p, tip, word, bounds)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(0, 0, 0, round(11 * alpha)))
+    for i in range(4):  # a soft shadow
+        p.drawRoundedRect(r.adjusted(-i, 2 - i, i, 2 + i), CHIP_H / 2 + i, CHIP_H / 2 + i)
+    p.setBrush(_rgba(COLORS.get(state, COLORS["working"]), alpha))
+    p.setPen(QPen(QColor(255, 255, 255, round(230 * alpha)), 1.4))
+    p.drawRoundedRect(r, CHIP_H / 2, CHIP_H / 2)
+    p.setPen(QColor(255, 255, 255, round(255 * alpha)))
+    p.drawText(r, Qt.AlignCenter, word)
+    p.restore()
+
+
+def paint_trail(p: QPainter, points: list[tuple[QPointF, float]], alpha: float = 1.0) -> None:
+    """The comet tail of a flight: (point, freshness 0..1), newest first, tapering as it cools."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    n = len(points)
+    for i in range(n - 1):
+        (a, fresh), (b, _f) = points[i], points[i + 1]
+        k = (1 - i / n) * fresh
+        p.setPen(QPen(_rgba(COLORS["working"], 0.5 * k * alpha), 1 + 6 * k, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(a, b)
+    p.restore()
+
+
+def arrow_path() -> QPainterPath:
+    path = QPainterPath()
+    path.addPolygon(QPolygonF([QPointF(x, y) for x, y in ARROW]))
     path.closeSubpath()
     return path
 
 
-def _facet_paths(scale: float = 1.0) -> list[QPainterPath]:
-    k = scale
-    tip, right, base, left, mid = (QPointF(0, 0), QPointF(_RIGHT[0] * k, _RIGHT[1] * k),
-                                   QPointF(_BASE[0] * k, _BASE[1] * k),
-                                   QPointF(_LEFT[0] * k, _LEFT[1] * k),
-                                   QPointF(_MID[0] * k, _MID[1] * k))
-    paths = []
-    for a, b in ((tip, right), (right, base), (base, left), (left, tip)):
-        path = QPainterPath(a)
-        path.lineTo(b)
-        path.lineTo(mid)
-        path.closeSubpath()
-        paths.append(path)
-    return paths
-
-
-HOLD_STILL = ("paused", "approval", "waiting", "stopped")  # no wobble
-GLYPH_STATES = ("paused", "approval", "waiting", "error", "done", "stopped")
-
-
-def _glyph(p: QPainter, state: str, center: QPointF, alpha: float) -> None:
-    if state not in GLYPH_STATES:
-        return
-    p.save()
-    ink = QColor(70, 26, 0, round(235 * alpha))
-    p.setPen(Qt.NoPen)
-    p.setBrush(ink)
-    if state in ("paused", "approval", "waiting"):
-        for dx in (-3.1, 1.0):
-            p.drawRoundedRect(QRectF(center.x() + dx, center.y() - 3.4, 2.1, 6.8), 0.8, 0.8)
-    elif state == "error":
-        font = QFont("Segoe UI", 10)
-        font.setBold(True)
-        p.setFont(font)
-        p.setPen(ink)
-        p.drawText(QRectF(center.x() - 6, center.y() - 7, 12, 14), Qt.AlignCenter, "!")
-    elif state == "stopped":
-        p.drawRoundedRect(QRectF(center.x() - 3.0, center.y() - 3.0, 6.0, 6.0), 1.2, 1.2)
-    elif state == "done":
-        p.setPen(QPen(ink, 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.setBrush(Qt.NoBrush)
-        check = QPainterPath(QPointF(center.x() - 3.6, center.y() + 0.2))
-        check.lineTo(center.x() - 1.0, center.y() + 2.8)
-        check.lineTo(center.x() + 3.8, center.y() - 2.8)
-        p.drawPath(check)
-    p.restore()
-
-
-def paint_companion(p: QPainter, tip: QPointF, state: str = "working", t: float = 0.0,
-                    level: float = 0.0, alpha: float = 1.0, tilt: float = 0.0,
-                    scale: float = 1.0, burst: float | None = None) -> None:
-    """Draw the shard with its point at `tip`.
-
-    `level` is mic level 0..1 (listening diamond ripples), `burst` seconds since the done
-    burst began. Thinking cycles a light across the facets; paused holds still.
-    """
-    if alpha <= 0:
-        return
-    facets = _FACETS.get(state, _FACETS["working"])
+def paint_arrow(p: QPainter, tip: QPointF, scale: float = 1.0) -> None:
+    """Guide mode: "click here"."""
+    rgb = COLORS["working"]
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
     p.translate(tip)
-    wobble = 0.0 if state in HOLD_STILL else math.sin(t * 3.4) * 2.0
-    p.rotate(tilt + wobble)
     p.scale(scale, scale)
-    mid = QPointF(*_MID)
+    path = arrow_path()
 
-    if state == "listening":  # diamond ripples that follow your voice
-        for ring_scale, width, ring_alpha in ((1 + level * 0.9, 1.6, 0.5),
-                                              (1.4 + level * 1.3, 1.2, 0.2)):
-            p.setPen(QPen(_rgba(facets[1], ring_alpha * alpha), width))
-            p.setBrush(Qt.NoBrush)
-            r = 15 * ring_scale
-            diamond = QPainterPath(QPointF(mid.x(), mid.y() - r))
-            diamond.lineTo(mid.x() + r * 0.82, mid.y())
-            diamond.lineTo(mid.x(), mid.y() + r)
-            diamond.lineTo(mid.x() - r * 0.82, mid.y())
-            diamond.closeSubpath()
-            p.drawPath(diamond)
-    if burst is not None and burst < 0.6:  # landed: one expanding green ring
-        k = burst / 0.6
-        p.setPen(QPen(_rgba(DOT["done"], 0.5 * (1 - k) * alpha), 2))
-        p.setBrush(Qt.NoBrush)
-        r = 14 * (0.6 + 1.6 * k)
-        p.drawEllipse(mid, r, r)
+    def stroke(color: QColor, width: float, brush=Qt.NoBrush, dy: float = 0.0) -> None:
+        p.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(brush)
+        p.drawPath(path.translated(0, dy))
 
-    glow = QRadialGradient(QPointF(mid.x(), mid.y() + 2), 20)
-    glow.setColorAt(0.0, _rgba(facets[2], 0.40 * alpha))
-    glow.setColorAt(1.0, _rgba(facets[2], 0.0))
-    p.setPen(Qt.NoPen)
-    p.setBrush(glow)
-    p.drawEllipse(QPointF(mid.x(), mid.y() + 2), 20, 20)
-
-    for path, rgb in zip(_facet_paths(), facets):
-        p.setPen(QPen(QColor(255, 255, 255, round(80 * alpha)), 0.8))
-        p.setBrush(_rgba(rgb, alpha))
-        p.drawPath(path)
-
-    if state == "thinking":  # light cycling facet to facet
-        lit = int(t * 3.2) % 4
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 255, 255, round(110 * alpha)))
-        p.drawPath(_facet_paths()[lit])
-    elif state == "listening":  # centre spark swells with your voice
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 250, 225, round(220 * alpha)))
-        r = 2.4 + 2.2 * min(1.0, level * 3)
-        p.drawEllipse(mid, r, r)
-
-    if state not in GLYPH_STATES:
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 250, 225, round(255 * alpha)))
-        p.drawEllipse(mid, 2.4, 2.4)
-    _glyph(p, state, mid, alpha)
-    p.restore()
-
-
-def paint_trail(p: QPainter, dots: list[tuple[QPointF, float, float]], alpha: float = 1.0) -> None:
-    """Spark trail behind the shard: little rotated diamonds cooling as they fade.
-
-    Each entry is (point, size, opacity), newest first.
-    """
-    p.save()
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
-    for i, (point, size, opacity) in enumerate(dots):
-        # fresh sparks are pale gold, older ones cool to deep orange-red
-        k = min(1.0, i / 10)
-        rgb = (255, round(205 - 110 * k), round(110 - 70 * k))
-        p.setBrush(_rgba(rgb, opacity * alpha))
-        p.save()
-        p.translate(point)
-        p.rotate(45 + i * 17)
-        r = size / 2
-        spark = QPainterPath(QPointF(0, -r))
-        spark.lineTo(r * 0.42, 0)
-        spark.lineTo(0, r)
-        spark.lineTo(-r * 0.42, 0)
-        spark.closeSubpath()
-        p.drawPath(spark)
-        p.restore()
-    p.restore()
-
-
-def paint_label_pill(p: QPainter, tip: QPointF, state: str, text: str | None = None,
-                     t: float = 0.0, alpha: float = 1.0,
-                     bounds: QRectF | None = None) -> None:
-    """Dark glass capsule under the shard: state dot, word, stop square. Flips near edges."""
-    word = text or LABELS.get(state, "")
-    if not word or alpha <= 0:
-        return
-    font = QFont("Segoe UI", 9)  # ~12 px at 96 dpi
-    font.setBold(True)
-    p.save()
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setFont(font)
-    text_w = p.fontMetrics().horizontalAdvance(word)
-    w, h = text_w + 46, 26
-    x, y = tip.x() + 8, tip.y() + 36
-    if bounds is not None:
-        if x + w > bounds.right() - 8:
-            x = tip.x() - w - 8
-        if y + h > bounds.bottom() - 8:
-            y = tip.y() - h - 12
-    rect = QRectF(x, y, w, h)
-
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(0, 0, 0, round(52 * alpha)))  # soft shadow
-    p.drawRoundedRect(rect.translated(0, 3), h / 2, h / 2)
-    # dark glass, like the app icon's ground, with a warm hairline
-    grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    grad.setColorAt(0.0, QColor(38, 32, 46, round(242 * alpha)))
-    grad.setColorAt(1.0, QColor(18, 15, 24, round(242 * alpha)))
-    p.setBrush(grad)
-    p.setPen(QPen(QColor(255, 150, 70, round(90 * alpha)), 1))
-    p.drawRoundedRect(rect, h / 2, h / 2)
-
-    dot_alpha = 0.55 + 0.45 * math.cos(2 * math.pi * t / 1.2) if state == "listening" else 1.0
-    p.setPen(Qt.NoPen)
-    p.setBrush(_rgba(DOT.get(state, DEFAULT_DOT), dot_alpha * alpha))
-    p.drawEllipse(QPointF(rect.left() + 13, rect.center().y()), 3, 3)
-
-    p.setPen(QColor(247, 244, 240, round(255 * alpha)))
-    p.drawText(QRectF(rect.left() + 22, rect.top(), text_w + 4, h),
-               Qt.AlignVCenter | Qt.AlignLeft, word)
-
-    stop_c = QPointF(rect.right() - 13, rect.center().y())
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(255, 255, 255, round(34 * alpha)))
-    p.drawEllipse(stop_c, 9, 9)
-    p.setBrush(QColor(247, 244, 240, round(255 * alpha)))
-    p.drawRoundedRect(QRectF(stop_c.x() - 3.5, stop_c.y() - 3.5, 7, 7), 1.5, 1.5)
+    for i in range(4):
+        stroke(QColor(0, 0, 0, 10), 6 + 2.4 * i, dy=2)
+    stroke(QColor(255, 255, 255), 5.5, _rgba(rgb, 1.0))
+    stroke(_rgba(rgb, 1.0), 1.6, _rgba(rgb, 1.0))
     p.restore()

@@ -104,16 +104,27 @@ def grab(left: int, top: int, width: int, height: int):
 
 
 def capture(hwnd: int, max_width: int = 1280, quality: int = 70) -> Shot | None:
+    from hallflame.perception import private
+
     make_dpi_aware()
+    if private.is_private(hwnd):
+        return None
     left, top, right, bottom = window_rect(hwnd)
     if right - left < 10 or bottom - top < 10:
         return None
+    box = (left, top, right, bottom)
+    covered = private.areas_over(hwnd, box)
     try:
         img = grab(left, top, right - left, bottom - top)
     except OSError:  # e.g. GDI out of resources: the old whole-desktop grab still works
         from PIL import ImageGrab
 
         img = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+    # (looked up again afterwards: a private window may have come to the front while the picture was taken)
+    if private.is_private(hwnd):
+        return None
+    for a, b, c, d in covered + private.areas_over(hwnd, box):
+        img.paste((0, 0, 0), (a - left, b - top, c - left, d - top))
     if img.width > max_width:
         img = img.resize((max_width, round(img.height * max_width / img.width)))
     buf = io.BytesIO()

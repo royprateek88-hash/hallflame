@@ -347,6 +347,22 @@ def list_windows() -> list[tuple[int, str]]:
     return [w for w in found if w[1] not in ("Program Manager", "Windows Input Experience")]
 
 
+def windows_above(hwnd: int) -> list[int]:
+    """Visible top-level windows of other programs in front of `hwnd` in the z-order (dialogs included)."""
+    found: list[int] = []
+    cb_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(h, _):
+        if h == hwnd:
+            return False
+        if user32.IsWindowVisible(h) and not is_minimized(h) and not is_cloaked(h) and _pid(h) != os.getpid():
+            found.append(h)
+        return True
+
+    user32.EnumWindows(cb_type(cb), 0)
+    return found
+
+
 def desktop_in_front() -> bool:
     """The desktop or the taskbar has focus (e.g. after Win+D): no app is 'the current window'."""
     fg = user32.GetForegroundWindow()

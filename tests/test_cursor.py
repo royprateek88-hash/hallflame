@@ -1,4 +1,4 @@
-"""The shard companion cursor: arcing flight, flame-tip hotspot, state pill (offscreen)."""
+"""The halo cursor: arcing flight, ring around the real pointer, state chip, DrawLayer lifecycle (offscreen)."""
 
 import math
 import sys
@@ -85,55 +85,54 @@ def _painted_pixels(img):
                if img.pixelColor(x, y).alpha() > 10)
 
 
-def test_shard_point_is_the_hotspot(app):
+def test_halo_and_guide_arrow_paint_cleanly(app):
     from PySide6.QtCore import QPointF
 
-    from hallflame.overlay.cursor import shard_path, paint_companion
+    from hallflame.overlay.cursor import arrow_path, paint_arrow, paint_halo
 
-    path = shard_path()
+    path = arrow_path()
     bounds = path.boundingRect()
-    assert bounds.left() == pytest.approx(0, abs=0.6)   # tip at the origin
+    assert bounds.left() == pytest.approx(0, abs=0.6)   # guide arrow tip at the origin
     assert bounds.top() == pytest.approx(0, abs=0.6)
-    assert bounds.width() == pytest.approx(22, abs=1.5)
-    assert bounds.height() == pytest.approx(27, abs=1.5)
-    assert path.contains(QPointF(11, 14))               # facet centre is inside
-    assert not path.contains(QPointF(24, 2))            # empty corner stays empty
-    assert not path.contains(QPointF(2, 24))            # arrowhead silhouette, not a filled blob
+    assert path.contains(QPointF(10, 10))
+    assert not path.contains(QPointF(24, 2))
 
-    for state in ("working", "paused", "error", "done", "listening", "thinking"):
-        img = _render(lambda p, s=state: paint_companion(
-            p, QPointF(60, 40), state=s, t=0.4, level=0.6,
-            burst=0.2 if s == "done" else None))
+    for state in ("working", "approval", "done", "error", "stopped"):
+        img = _render(lambda p, s=state: paint_halo(p, QPointF(80, 60), state=s, t=0.4, alpha=1.0, age=0.25))
         assert _painted_pixels(img) > 300, state
 
+    arrow_img = _render(lambda p: paint_arrow(p, QPointF(40, 40)))
+    assert _painted_pixels(arrow_img) > 200
 
-def test_label_pill_flips_at_screen_edge(app):
+
+def test_chip_flips_at_screen_edge(app):
     from PySide6.QtCore import QPointF, QRectF
 
-    from hallflame.overlay.cursor import paint_label_pill
+    from hallflame.overlay.cursor import paint_chip
 
     bounds = QRectF(0, 0, 220, 160)
-    img = _render(lambda p: paint_label_pill(p, QPointF(205, 140), "working", bounds=bounds))
-    assert _painted_pixels(img) > 500
-    # pill stayed inside the bounds instead of running off the right/bottom edge
+    img = _render(lambda p: paint_chip(p, QPointF(205, 140), "working", bounds=bounds))
+    assert _painted_pixels(img) > 300
+    # chip stayed inside the bounds instead of running off the right/bottom edge
     rightmost = max(x for y in range(img.height()) for x in range(img.width())
                     if img.pixelColor(x, y).alpha() > 200)
     assert rightmost < 220
 
 
-def _layer(monkeypatch, cursor):
+def _layer(monkeypatch, pos=(500.0, 400.0)):
     from hallflame.overlay.drawings import DrawLayer
 
     layer = DrawLayer()
-    monkeypatch.setattr(layer, "_cursor_at_tip", lambda: cursor["at_tip"])
+    monkeypatch.setattr(layer, "_pointer", lambda: pos)
     return layer
 
 
 def test_draw_layer_companion_lifecycle(app, monkeypatch):
     import time
 
-    layer = _layer(monkeypatch, {"at_tip": True})
+    layer = _layer(monkeypatch)
     assert not layer._companion_visible(0)
+    layer._set_companion("working")
     layer._move_companion(500, 400)
     layer._move_companion(700, 380)
     assert layer._comp_state == "working"
@@ -142,30 +141,28 @@ def test_draw_layer_companion_lifecycle(app, monkeypatch):
     assert len(layer._comp_history) == 2
     layer._set_companion("approval")
     assert layer._comp_state == "approval"
-    assert layer._companion_visible(now + 30)  # waits at the target for your answer
+    assert layer._companion_visible(now + 30)  # waits for your answer
     layer._set_companion("working")
-    layer._set_companion("idle")           # task landed -> Done check
+    layer._set_companion("idle")               # task landed -> Done halo
     assert layer._comp_state == "done"
     assert layer._companion_visible(now)
-    layer._comp_until = now - 1            # linger over
+    layer._comp_until = now - 1                # linger over
     layer._tick()
     assert layer._comp_state == "idle"
     assert not layer._companion_visible(now)
 
 
-def test_no_second_cursor_left_behind(app, monkeypatch):
+def test_paused_and_off_hide_halo_without_done(app, monkeypatch):
     import time
 
-    cursor = {"at_tip": True}
-    layer = _layer(monkeypatch, cursor)
-    layer._move_companion(500, 400)
+    layer = _layer(monkeypatch)
+    layer._set_companion("working")
     now = time.monotonic()
     assert layer._companion_visible(now)
-    assert not layer._companion_visible(now + 1.5)  # hallflame stopped driving: shard goes away
-    cursor["at_tip"] = False                          # you moved the real mouse (after the flight)
-    assert not layer._companion_visible(now + 0.5)
-    cursor["at_tip"] = True
-    layer._set_companion("paused")                    # you grabbed the mouse: hidden, no Done check
+    layer._set_companion("paused")                    # you grabbed the mouse: hidden, no Done flash
+    assert layer._comp_state == "idle" and not layer._companion_visible(now)
+    layer._set_companion("working")
+    layer._set_companion("off")                       # quiet dismiss: no Done flash
     assert layer._comp_state == "idle" and not layer._companion_visible(now)
 
 
@@ -174,22 +171,26 @@ def test_layer_is_idle_when_nothing_moves(app, monkeypatch):
 
     from hallflame.overlay import drawings
 
-    layer = _layer(monkeypatch, {"at_tip": True})
+    layer = _layer(monkeypatch)
     layer._set_glow(True)
-    assert layer._animating(time.monotonic())               # glow fading in
+    assert layer._interval(time.monotonic()) == drawings.FAST_MS  # glow fading in
     layer._glow_t0 -= 5
-    assert not layer._animating(time.monotonic())           # static glow: no 60 fps repaint
+    assert layer._interval(time.monotonic()) == drawings.SLOW_MS  # static glow: no 60 fps repaint
     layer._tick()
     assert layer._timer.interval() == drawings.SLOW_MS
-    layer._move_companion(300, 300)
-    assert layer._animating(time.monotonic())
+    layer._set_companion("working")
     assert layer._timer.interval() == drawings.FAST_MS
+    layer._comp_since -= 2.0
+    layer._moved_at -= 2.0
+    assert layer._interval(time.monotonic()) == drawings.RING_MS  # only the ring turns
+    layer._move_companion(300, 300)
+    assert layer._timer.interval() == drawings.FAST_MS            # comet tail animates at 60 fps
 
 
 def test_error_status_suppresses_done(app, monkeypatch):
-    layer = _layer(monkeypatch, {"at_tip": True})
-    layer._move_companion(500, 400)
+    layer = _layer(monkeypatch)
+    layer._set_companion("working")
     layer._on_status("Error: couldn't find the Save button")
     assert layer._comp_state == "error"
     layer._set_companion("idle")
-    assert layer._comp_state == "error"    # no celebratory check after a failure; the error lingers
+    assert layer._comp_state == "error"    # no celebratory Done after a failure; the error lingers

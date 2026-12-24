@@ -47,7 +47,8 @@ def test_mute_hotkey_from_hook_thread_stays_in_sync(app):
         _pump(app)
         assert o.mic.isChecked() is expected
         assert calls["mute"][-1] is expected
-        assert o.orb.muted is expected
+        assert o.presence.muted is expected
+        assert o.orb.state == ("muted" if expected else "listening")
     assert calls["mute"] == [True, False, True], "each press flips the mic exactly once"
 
 
@@ -73,7 +74,7 @@ def test_approval_card_dismissed_when_task_ends(app):
     o.state_changed.emit("working")
     o.approval_requested.emit("close window")
     o.state_changed.emit("idle")
-    assert o.allow.isHidden() and not o._approval and o.orb.state == "idle"
+    assert o.allow.isHidden() and not o._approval and o.orb.state == "done"
 
 
 def test_race_approval_returns_on_cancel_without_an_answer():
@@ -171,10 +172,11 @@ def test_idle_pill_repaints_at_30_fps_not_60(app):
     assert not o.orb.findChildren(type(o._anim)), "the flame has no timer of its own"
     o._animate()
     assert o._anim.interval() == window.FRAME_REST_MS, "slow breathing only"
-    o.orb.level = 0.5
+    o.level_changed.emit(0.5)
+    o.level_changed.emit(0.5)  # HEAR_CHUNKS = 2
     o._animate()
     assert o._anim.interval() == window.FRAME_IDLE_MS, "someone is talking"
-    o.orb.level, o.orb._ripples = 0.0, []
+    o.presence._heard_until = 0.0
     o._start_ack("received")
     o._animate()
     assert o._anim.interval() == window.FRAME_FAST_MS, "60 fps only while the sweep runs"
@@ -249,28 +251,34 @@ def test_mouse_hook_only_installed_after_start():
 # ---------------------------------------------------------------- companion
 
 
-def _layer(monkeypatch):
+def _layer(monkeypatch, pos=(500.0, 400.0)):
     from hallflame.overlay.drawings import DrawLayer
 
     layer = DrawLayer()
-    monkeypatch.setattr(layer, "_cursor_at_tip", lambda: False)  # the real cursor is far ahead mid-flight
+    monkeypatch.setattr(layer, "_pointer", lambda: pos)
     return layer
 
 
-def test_shard_doesnt_blink_mid_flight(app, monkeypatch):
-    layer = _layer(monkeypatch)
-    layer._move_companion(500, 400)
-    sample = layer._last_drive
-    assert layer._companion_visible(sample + 0.05), "a fresh sample shows the shard, wherever the cursor is"
-    assert not layer._companion_visible(sample + 0.5), "after the flight, a moved cursor hides it"
+def test_halo_tracks_pointer_and_keeps_flight_trail(app, monkeypatch):
+    pos = {"p": (500.0, 400.0)}
+    from hallflame.overlay.drawings import DrawLayer
+
+    layer = DrawLayer()
+    monkeypatch.setattr(layer, "_pointer", lambda: pos["p"])
+    layer._set_companion("working")
+    layer._move_companion(600, 380)
+    assert layer._companion_visible(time.monotonic())
+    assert len(layer._comp_history) == 1
+    pos["p"] = (650.0, 370.0)
+    layer._track(time.monotonic())
+    assert layer._comp_pos == (650.0, 370.0)
 
 
 def test_stop_shows_neutral_stopped_and_lingers(app, monkeypatch):
     layer = _layer(monkeypatch)
-    monkeypatch.setattr(layer, "_cursor_at_tip", lambda: True)
-    layer._move_companion(500, 400)
+    layer._set_companion("working")
     layer._on_status("Stopped — you pressed Esc twice. Your turn.")
-    assert layer._comp_state == "stopped" and layer._comp_label == "Stopped"
+    assert layer._comp_state == "stopped" and layer._comp_label == ""
     layer._set_companion("idle")  # the task ends right after
     assert layer._comp_state == "stopped", "the stop lingers instead of vanishing"
     layer._on_status('Clicking "Failed downloads"')

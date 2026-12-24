@@ -38,6 +38,8 @@ RECONNECT_DELAYS = (0.5, 1, 2, 5, 10)
 MIC_MAX_AGE = 2.0        # s: older mic audio (queued while reconnecting) is stale — don't replay it
 SCREEN_LIST = "Screen now (numbers for click_mark)"  # (screenfeed.look_now)
 UPDATE_MAX_AGE = 180.0   # s: task results older than this aren't replayed after a reconnect
+THINK_AFTER = 0.7        # s after your last words without an answer: the pill says "Thinking"
+THINK_MAX = 10.0         # ...until this long (it was only noise, or the answer isn't coming)
 REPEAT_WINDOW = 2.5      # s: re-issuing a call the server cancelled after it ran gets "already done"
 TURN_MAX = 30.0          # s: a model turn with no end in sight stops blocking the screen feed
 INLINE_TOOLS = {"stop_task", "add_to_task"}  # only set flags: never queue them behind a running command
@@ -85,14 +87,17 @@ class LiveVoice:
         assistant.shown = lambda: self.feed.shown
         self.feed.busy = lambda: assistant.active > 0 or assistant.busy or bool(self._pending_calls)
         self.feed.can_talk = self._can_talk
+        self.feed.muted = lambda: self.muted
         self._on_caption = on_caption          # text for the bar's second line
         self._on_level = on_level              # mic loudness 0..1 (animates the flame)
-        self._on_voice_state = on_voice_state  # "listening" | "speaking"
+        self._on_voice_state = on_voice_state  # "listening" | "thinking" | "speaking"
         self._on_status = on_status
         self._on_bad_key = on_bad_key      # Gemini rejected the API key: ask for a new one
         self._on_ack = on_ack              # "received": hallflame got your request (the pill outline sweeps)
         self.health = NetHealth(on_net)    # network state for the pill's network icon
         self._asked_at: float | None = None  # when you last finished saying / typing something
+        self._think_at: float | None = None  # your last words, while no answer to them has begun
+        self._late_words = False    # this transcript belongs to a call that was already made
         self._voice_state = ""
         self._caption = ""
         self._heard = ""
@@ -209,7 +214,7 @@ class LiveVoice:
         self._pending_calls.clear()
         self._ran.clear()
         self._redone.clear()
-        self._turn_at = None
+        self._turn_at = self._think_at = None
         self._has_words = self._starting_long = self._unworded = self._typed_pending = False
         self.echo.new_reply()  # a hush just before the drop must not mute replies (and unguard the mic) forever
         self._calls = calls = asyncio.Queue()
@@ -303,7 +308,14 @@ class LiveVoice:
         if self._was_task and not task:
             self._voice_state = ""  # the pill showed the task meanwhile: show the voice state again
         self._was_task = task
-        self._set_voice_state("speaking" if self.player.playing and not self.echo.barged_in else "listening")
+        think = self._think_at  # (one read: the event loop clears it meanwhile)
+        waited = time.monotonic() - think if think is not None else 0.0
+        if self.player.playing and not self.echo.barged_in:
+            self._set_voice_state("speaking")
+        elif THINK_AFTER < waited < THINK_MAX:  # you finished, hallflame hasn't started answering
+            self._set_voice_state("thinking")
+        else:
+            self._set_voice_state("listening")
         if self.muted or self._loop is None:
             self._on_level(0.0)
             return
@@ -337,7 +349,7 @@ class LiveVoice:
             self._new_words()
             self._unworded, self._typed_pending = False, True
             self.assistant.user_words = text
-            self._asked_at = time.monotonic()
+            self._asked_at = self._think_at = time.monotonic()
             await session.send_client_content(
                 turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
 
@@ -377,6 +389,7 @@ class LiveVoice:
             self._on_ack("received")
         sc = msg.server_content
         if msg.data or msg.tool_call or (sc and sc.output_transcription):
+            self._think_at = None
             if self._turn_at is None:  # a new turn: an earlier hush (or a click while idle) doesn't mute it
                 self._turn_at = time.monotonic()
                 self._typed_pending = False  # this is the turn that answers it
@@ -395,11 +408,14 @@ class LiveVoice:
                 self._has_words = bool(self._heard.strip())
         if sc and sc.input_transcription and sc.input_transcription.text:
             if not self._heard.strip():
+                self._late_words = self._unworded
                 if not self._unworded:  # (else these are the words of the call that came before them)
                     self._utterance += 1
                 self._unworded = False
             self._new_words(count=False)
             self._heard += sc.input_transcription.text
+            if self._turn_at is None and not self._late_words:
+                self._think_at = time.monotonic()
             self._asked_at = time.monotonic()  # (the last words of a request arrive right as you finish)
             self.assistant.user_words = self._heard.strip()
             self._on_caption(f'You: "{self._heard.strip()}"')
@@ -412,6 +428,7 @@ class LiveVoice:
             self._end_utterance()
             self._turn_at = None
             self._unworded = False
+            self._think_at = None
             if not self._typed_pending:
                 self._has_words = False
             self.echo.new_reply()

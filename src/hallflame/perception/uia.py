@@ -330,6 +330,10 @@ def capture(max_depth: int = 40, hwnd: int | None = None) -> Snapshot:
     hwnd = hwnd or win32.target_window()  # never hallflame's own overlay
     if hwnd is None:
         return Snapshot("(no app window)", [])
+    from hallflame.perception import private
+
+    if private.is_private(hwnd):  # one of the apps the user told hallflame never to look at
+        return Snapshot(private.TITLE, [], hwnd)
     try:
         snap = _walk(hwnd, max_depth)
     except Exception:  # window closed (or stopped answering) between finding and reading it
@@ -341,4 +345,6 @@ def capture(max_depth: int = 40, hwnd: int | None = None) -> Snapshot:
             snap = _walk(hwnd, max_depth)
         except Exception:  # it closed during the pause: the first read is still the best we have
             pass
+    if private.matching("", snap.window_title):  # the page changed to a private one while it was read
+        return Snapshot(private.TITLE, [], hwnd)
     return snap

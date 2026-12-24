@@ -84,6 +84,12 @@ class ScreenFeed:
         # into the model's turn — client content interrupts generation, which cancels pending tool calls.
         self.busy = lambda: False
         self.can_talk = lambda: True
+        self.muted = lambda: False  # mic off: nothing is sent on its own, the picture included
+        self._was_sharing = True
+
+    @property
+    def sharing(self) -> bool:
+        return self.enabled and not self.muted()
 
     def poke(self) -> None:
         """Something just happened (an action): send a fresh look soon."""
@@ -97,7 +103,7 @@ class ScreenFeed:
 
     def _hands_off(self) -> bool:
         acting = getattr(self.agent, "acting", None)
-        return (not self.enabled or self.agent.task_running or self.busy()
+        return (not self.sharing or self.agent.task_running or self.busy()
                 or (acting is not None and acting.is_set()))
 
     async def run(self, session) -> None:
@@ -111,6 +117,15 @@ class ScreenFeed:
                 pass
             poked = self._poke.is_set()
             self._poke.clear()
+            if self.sharing != self._was_sharing:
+                self._was_sharing = self.sharing
+                log.info("screen feed %s", "on" if self.sharing else "paused")
+                if self.sharing:
+                    self._read_at = 0.0  # look again right away
+                else:  # what the model saw goes stale from here: no numbers, nothing left to send
+                    self._unsent = None
+                    self._last_frame = self._last_digest = ""
+                    self.shown = None
             if self._hands_off():
                 continue  # the task brain is driving and looking for itself, or a command is running
             if self._unsent is not None and self.can_talk():
@@ -151,7 +166,10 @@ class ScreenFeed:
             log.debug("screen feed: frame capture failed: %s", exc)
             return True
         if not jpeg:
+            self._last_frame = ""  # (a private app: send the next window's picture even if it looks the same)
             return True
+        if not self.sharing:  # switched off while the picture was taken
+            return False
         fp = _fingerprint(jpeg)
         if fp == self._last_frame:
             return False
@@ -164,6 +182,8 @@ class ScreenFeed:
         from google.genai import types
 
         self._unsent = None
+        if not self.sharing:
+            return
         self._last_digest = digest
         self.shown = snap  # click_mark numbers refer to THIS list, not to later readings
         log.info("screen feed: sent the element list for \"%s\" (%d lines)", snap.window_title,
@@ -177,7 +197,7 @@ class ScreenFeed:
         """Right after an instant command: read the screen and return the new element list as text for the
         tool response (empty if nothing changed). Sending it as its own message instead would interrupt the
         model mid-turn, and the server cancels pending tool calls when that happens."""
-        if not self.enabled:
+        if not self.sharing:
             return ""
         await asyncio.sleep(SETTLE)
         try:
@@ -191,7 +211,7 @@ class ScreenFeed:
         except Exception as exc:  # noqa: BLE001 - the session may be gone; the text still goes back
             log.debug("screen feed: frame not sent: %s", exc)
         snap = self.agent.last_snapshot
-        if snap is None:
+        if snap is None or not self.sharing:
             return ""
         digest = element_digest(snap)
         self._unsent = None

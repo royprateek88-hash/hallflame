@@ -85,6 +85,35 @@ def on_task_state(state: str, agent, watcher) -> None:
     watcher.set_mouse_hook(state == "working")
 
 
+class PrivateList:
+    """The apps hallflame never looks at, as the pill's menu edits them (saved in .env)."""
+
+    def __init__(self, changed):
+        self._changed = changed
+
+    def names(self) -> tuple[str, ...]:
+        from hallflame.perception import private
+
+        return private.apps()
+
+    def front(self) -> tuple[str, str] | None:
+        from hallflame.executor import win32
+        from hallflame.perception import private
+
+        return private.entry_for(win32.target_window())
+
+    def toggle(self, name: str) -> None:
+        from hallflame.config import save_user_setting
+        from hallflame.perception import private
+
+        names = [n for n in private.apps() if n.lower() != name.lower()]
+        if len(names) == len(private.apps()):
+            names.append(name)
+        private.set_apps(names)
+        self._changed()
+        save_user_setting("HALLFLAME_PRIVATE_APPS", ", ".join(private.apps()))
+
+
 def main() -> None:
     _setup_logging()
     from PySide6.QtWidgets import QApplication
@@ -109,6 +138,10 @@ def main() -> None:
         logging.info("saved settings: %s", ", ".join(values))
         settings = Settings.load()
 
+    from hallflame.perception import private
+
+    private.set_apps(settings.private_apps)  # before anything reads the screen
+
     from hallflame.agent.assistant import Assistant
     from hallflame.agent.backends import make_backend
     from hallflame.agent.core import Agent
@@ -130,7 +163,7 @@ def main() -> None:
         pending["approval"] = fut
         awaiting_user.set()
         overlay.approval_requested.emit(reason)
-        drawings.companion_changed.emit("approval", "")  # amber shard, paused at the target
+        drawings.companion_changed.emit("approval", "")  # amber halo
         answer = None
         try:
             answer = await race_approval(fut, lambda: agent.cancel.is_set() or agent.stopped.is_set())
@@ -141,7 +174,7 @@ def main() -> None:
                 pending.pop("approval")
             overlay.approval_cancelled.emit()  # no-op if the click already closed it
             if answer is None:
-                drawings.companion_changed.emit("idle", "")  # no amber "Waiting for you" left behind
+                drawings.companion_changed.emit("idle", "")  # no amber "Your OK?" left behind
 
     def decide(ok: bool) -> None:
         fut = pending.pop("approval", None)
@@ -153,7 +186,7 @@ def main() -> None:
 
     def status(text: str) -> None:
         overlay.status_changed.emit(text)
-        drawings.status_changed.emit(text)  # errors/stops turn the companion pink
+        drawings.status_changed.emit(text)  # the action's word on the chip; errors and stops colour it
 
     from hallflame.executor import startapps, win32
 
@@ -163,7 +196,7 @@ def main() -> None:
         on_task_state(s, agent, watcher)
         overlay.state_changed.emit(s)
         drawings.glow_changed.emit(s == "working")  # edge glow while hallflame is in control
-        # shard companion: Working while driving, Done check when the task lands
+        # the halo on your pointer: Working while driving, Done when the task lands
         drawings.companion_changed.emit("working" if s == "working" else "idle", "")
 
     agent = Agent(ask_approval, status, speed=settings.speed, draw=drawings.shapes_changed.emit,
@@ -172,12 +205,22 @@ def main() -> None:
     planner = Planner(agent, make_backend(settings))
     planner.recorder = Recorder(agent)
     assistant = Assistant(agent, planner, Store(settings.workflows_dir))
+    acting = threading.Event()
+
+    def on_busy(on: bool, outcome: str) -> None:
+        """An instant command ("open Chrome") starts or ends: show it like a task, on the pill and the pointer."""
+        if on == acting.is_set():
+            return
+        acting.set() if on else acting.clear()
+        overlay.acting_changed.emit(on, outcome)
+        drawings.companion_changed.emit("working" if on else (outcome or "off"), "")
+
+    assistant.on_busy = on_busy
     voice = LiveVoice(
         settings, assistant,
         on_caption=lambda t: overlay.caption_changed.emit(t),
         on_level=lambda lvl: overlay.level_changed.emit(min(1.0, lvl)),
-        # the flame shows "working" while a task runs; otherwise listening / speaking
-        on_voice_state=lambda s: None if agent.task_running else overlay.state_changed.emit(s),
+        on_voice_state=lambda s: overlay.state_changed.emit(s),  # listening / thinking / speaking
         on_status=lambda t: overlay.status_changed.emit(t),
         on_bad_key=lambda: overlay.change_key_requested.emit(True),
         on_ack=lambda kind: overlay.ack_changed.emit(kind),            # outline sweep: "got it"
@@ -201,7 +244,17 @@ def main() -> None:
         app.quit()
 
     def set_muted(m: bool) -> None:
-        voice.muted = m
+        voice.muted = m  # (the screen feed pauses with it)
+
+    def set_sharing(on: bool) -> None:
+        voice.feed.enabled = on
+        logging.info("screen sharing %s", "on" if on else "off")
+        save_user_setting("HALLFLAME_SCREEN_FEED", "on" if on else "off")
+
+    def private_changed() -> None:  # on the GUI thread; the readings belong to the asyncio thread
+        logging.info("private apps changed (%d listed)", len(private.apps()))
+        loop.call_soon_threadsafe(agent.forget_screen)
+        loop.call_soon_threadsafe(voice.feed.forget)
 
     def stop_task() -> None:
         agent.user_stop()
@@ -228,9 +281,15 @@ def main() -> None:
         stop()
 
     overlay = Overlay(on_text=voice.send_text, on_stop=stop_task, on_mute=set_muted, on_quit=stop,
-                      on_hush=voice.hush, on_change_key=change_key)
+                      on_hush=voice.hush, on_change_key=change_key,
+                      on_share=set_sharing, private=PrivateList(private_changed))
+    if not settings.screen_feed:
+        overlay.eye.blockSignals(True)  # (already saved: only show it)
+        overlay.set_sharing(False)
+        overlay.eye.blockSignals(False)
+        overlay._show_eye()
     overlay.set_decision_handler(decide)
-    overlay.orb.playback_level = lambda: voice.player.level  # the "hallflame is speaking" wave
+    overlay.orb.playback_level = lambda: voice.player.level  # the "Speaking" bars
     overlay.net_changed.emit(voice.health.state, voice.health.detail)
     overlay.show()
     startapps.warm()  # read the Start-menu app list now (~1 s) so the first "open Calculator" is instant
@@ -240,11 +299,13 @@ def main() -> None:
     def pause() -> None:  # you grabbed the mouse: hold on until you let go
         logging.info("paused: the user moved the mouse")
         agent.user_paused()
-        drawings.companion_changed.emit("paused", "")  # hides the shard: you have the mouse
+        overlay.paused_changed.emit(True)
+        drawings.companion_changed.emit("paused", "")  # hides the halo: you have the mouse
         status("Paused — you have the mouse")
 
     def unpause() -> None:
         agent.paused.clear()
+        overlay.paused_changed.emit(False)
         if agent.task_running and not awaiting_user.is_set():
             logging.info("resumed: the mouse is still")
             drawings.companion_changed.emit("working", "")

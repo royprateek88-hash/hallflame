@@ -26,9 +26,14 @@ def _overlay():
 
 
 def test_compact_when_idle_and_no_commentary(app):
+    from hallflame.overlay.presence import WORD_REST
+
     o, _ = _overlay()
+    assert o.word.text() == "Listening"
+    o.presence._since -= WORD_REST + 1  # past the initial "Listening" greeting: folds away
+    o._show_state()
     idle_width = o.width()
-    assert idle_width < 90, f"idle bar should be just the flame, got {idle_width}px"
+    assert o.word.isHidden() and idle_width < 90, f"resting bar should be flame + bars, got {idle_width}px"
     o.status_changed.emit('Clicking "Save"')       # routine progress: not shown
     o.caption_changed.emit('You: "open notepad"')  # captions: not shown
     o.steps_changed.emit(["Opened Notepad"])       # steps: not shown

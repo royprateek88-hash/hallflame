@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Awaitable, Callable
 
 from hallflame.executor import actions
-from hallflame.perception import screen, uia
+from hallflame.perception import private, screen, uia
 from hallflame.safety.gate import needs_approval
 from hallflame.safety.intent import blocked as intent_blocked, norm_keys
 
@@ -26,6 +26,7 @@ HIGHLIGHT_SECONDS = 0.9  # how long a click target glows in "do" mode
 PAUSE_LIMIT = 30.0       # give up waiting for the user's mouse after this long (the planner then asks them)
 REUSE_SECONDS = 1.0      # a reading this fresh (and taken after the last action) is reused, not re-captured
 PROBE_BUDGET = 2.0       # seconds to spend looking for a named element in background windows
+LOOK_TOOLS = {"click", "click_at", "type_into", "type_text"}  # refused in apps on the user's private list
 FRONT_TOOLS = {"click", "click_at", "type_into", "type_text", "hotkey", "scroll"}  # act on the front window
 NAV_TOOLS = {"open_app", "open_chrome", "open_url", "focus_window"}  # these swap the front window/page
 
@@ -126,6 +127,11 @@ class Agent:
     def clear_drawings(self) -> None:
         self.draw([])
 
+    def forget_screen(self) -> None:
+        """Drop the last reading (the list of private apps changed): the next look reads again."""
+        self._snapshot = self._shot = self._obs = None
+        self.snapshot_time = 0.0
+
     async def _run(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
 
@@ -171,6 +177,7 @@ class Agent:
         self._read_title = front
         self.snapshot_time, self._snapshot_started = time.monotonic(), started
         windows = await self._run(actions.list_windows)
+        windows = private.scrub(windows, private.titles())
         text = f"Open windows (front first):\n{windows}\n\nCurrent app:\n{self._snapshot.to_text()}"
         if self._shot is None:
             text += "\n(no screenshot this step — ask for one by calling wait(0) if you need to see the screen)"
@@ -234,6 +241,9 @@ class Agent:
         if self._user_moved and self._work_window and _needs_front(name, args) and _front_window() != self._work_window:
             log.info("%s %s not done: the user switched windows during the pause", name, args)
             return "error: the user switched to another window meanwhile. Nothing was done; look again."
+        if name in LOOK_TOOLS and private.is_private(_front_window()):
+            log.info("%s not done: a private app is in front", name)
+            return private.REFUSED
         if self.mode == "guide" and name not in GUIDE_TOOLS:
             return ("error: guide mode — don't act yourself. Highlight or point at what the user should do, "
                     "tell them in the label, then wait_for_user.")
@@ -293,6 +303,7 @@ class Agent:
             return b
         else:
             self.acting.set()
+            hidden = private.titles()  # (before and after: the action may open or close a private window)
             try:
                 result = await self._run(_dispatch, name, args, snap, shot, self.cancel)
             except Exception as exc:  # surface failures to the model, don't crash the session
@@ -301,6 +312,7 @@ class Agent:
             finally:
                 self.acting.clear()
                 self.last_action_end = time.monotonic()
+            result = private.scrub(result, hidden + private.titles())
         log.info("%s %s -> %s", name, args, result)
         if target_rect and name in ("click", "click_at") and not result.startswith("error"):
             self._ripple(target_rect)  # a ripple where hallflame clicked

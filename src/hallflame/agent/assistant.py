@@ -94,6 +94,14 @@ def rule_text(recent: str, said: str, fallback: str = "", current: bool = True) 
     return "\n".join(lines) or fallback
 
 
+def _outcome(result: str) -> str:
+    """What the pill and the cursor show when a command ends: "done", "error" or nothing."""
+    if result.startswith("error"):
+        return "error"
+    quiet = ("warning", "denied", "blocked", "cancelled", "stopped", "paused", "not typed", "already")
+    return "" if result.startswith(quiet) else "done"
+
+
 class Assistant:
     def __init__(self, agent: Agent, planner: Planner, store: Store):
         self.agent = agent
@@ -106,6 +114,7 @@ class Assistant:
         # Optional: after an instant command, read the screen and return what changed (e.g. the new numbered
         # list). It rides inside the tool response, so the voice model sees the result without a separate
         # message that would interrupt its turn.
+        self.on_busy: Callable[[bool, str], None] = lambda _on, _outcome: None  # an instant command starts / ends
         self.look_after: Callable[[], Awaitable[str]] | None = None
         self.shown = lambda: None      # the snapshot whose numbered list the voice model last saw
         self.user_words = ""           # what the user actually typed/said (keeps dictated text exact)
@@ -150,7 +159,7 @@ class Assistant:
                 names = self.store.names()
                 await reply("saved routines: " + ", ".join(names) if names else "no saved routines yet")
             elif name in INSTANT_TOOLS:
-                await reply(await self._instant(name, args, heard, recent, cancelled, stops))
+                await reply(await self._shown_instant(name, args, heard, recent, cancelled, stops))
             else:
                 await reply(f"error: unknown tool {name}")
         except Exception as exc:  # never leave the voice model waiting
@@ -159,8 +168,23 @@ class Assistant:
         finally:
             self.active -= 1
 
+    async def _shown_instant(self, *args) -> str:
+        """An instant command, with the pill and the cursor showing that hallflame is on it."""
+        self.on_busy(True, "")
+        outcome = ""
+        try:
+            result = await self._instant(*args, acted=lambda r: self.on_busy(False, _outcome(r)))
+            outcome = _outcome(result)
+            return result
+        except Exception:
+            outcome = "error"
+            raise
+        finally:
+            self.on_busy(False, outcome)  # (already off if it got as far as acting)
+
     async def _instant(self, name: str, args: dict, heard: str = "", recent: str = "",
-                       cancelled: Callable[[], bool] = lambda: False, stops: int | None = None) -> str:
+                       cancelled: Callable[[], bool] = lambda: False, stops: int | None = None,
+                       acted: Callable[[str], None] = lambda _r: None) -> str:
         """One-step commands straight from the voice model: no planner, no screenshots."""
         await self._replace_running("a new command")
         if stops is not None and self._stop_count() != stops:
@@ -193,6 +217,7 @@ class Assistant:
             return "cancelled: the request was withdrawn"
         self.agent.task_text = rule_text(recent, said, f"{name} {args}", current=bool(heard))
         result = await self.agent.call(tool, args)
+        acted(result)  # done as far as you can see; the look below is for the model
         if self.recorder:
             self.recorder.start(f"{name} {args}", rules=self.agent.task_text)
             self.recorder.record(tool, args, result)

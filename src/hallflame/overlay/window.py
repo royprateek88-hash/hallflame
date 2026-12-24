@@ -1,13 +1,15 @@
 """hallflame's floating flame.
 
-A small pill at the top-center of the screen: just the flame, which shows state at a glance —
-- mic live: a faint breathing ring; hearing you: heat-wave ripples that follow your voice;
-  hallflame speaking: a different, softer outward wave that follows its voice (so silence from your
-  speakers points at the speakers, not hallflame); muted: dim flame with a slashed dot; offline: no ripples.
+A small pill at the top-center of the screen. It always answers one question: what is hallflame doing?
+- the flame, a small moving sign and ONE word: Listening, Hearing you, Thinking, Working, Speaking, Your OK?,
+  Paused, Mic off, Offline, Done… (overlay/presence.py picks which).
+- at rest the word folds away: green bars and no word = the mic is on and it's listening. Everything else has
+  a word, and a grey flame means it can't hear you (mic off, or no connection).
 - the pill's outline acknowledges you like a smart-speaker ring: an orange sweep when a request is
   received, a soft glow while working, red pulses on an error, amber while it waits for your approval.
 - a small signal icon appears only when the network is slow (amber) or down (red).
-Text only appears when you need to read it.
+- the eye: whether hallflame may watch the window you're in. Closed = screen sharing is off.
+Sentences only appear when you need to read them.
 """
 
 from __future__ import annotations
@@ -18,10 +20,13 @@ from typing import Callable
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, QVariantAnimation,
                             Signal)
-from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFontDatabase, QGuiApplication, QImage, QLinearGradient,
-                           QPainter, QPainterPath, QPen)
+from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFontDatabase, QFontMetrics, QGuiApplication, QImage,
+                           QLinearGradient, QPainter, QPainterPath, QPen)
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QVBoxLayout, QWidget)
+
+from hallflame.overlay.cursor import ui_font
+from hallflame.overlay.presence import TIPS, WORDS, Presence
 
 BG = QColor(252, 252, 253, 245)          # light mode: near-white
 GLASS_RADIUS = 8.0  # Windows 11 rounds its own (acrylic) blur at 8 px; used only as a fallback
@@ -42,8 +47,16 @@ BAD = "#f87171"
 RED = QColor(232, 52, 72)
 ORB_SIZE = 32       # the notch: smaller than before (38)
 BUTTON_SIZE = 28    # (was 32)
+STOP_AFTER_MS = 700  # an instant command gets the Stop button only if it takes this long
+# state -> the colour of its sign and word (dark enough to read on light glass)
+STATE_COLORS = {"listening": QColor(21, 150, 70), "hearing": QColor(21, 150, 70), "thinking": QColor(214, 84, 10),
+                "working": QColor(214, 84, 10), "speaking": QColor(205, 40, 95), "approval": QColor(180, 100, 0),
+                "paused": QColor(180, 100, 0), "muted": QColor(95, 95, 105), "connecting": QColor(180, 100, 0),
+                "offline": QColor(205, 35, 55), "done": QColor(21, 150, 70), "stopped": QColor(95, 95, 105),
+                "error": QColor(205, 35, 55)}
 FRAME_FAST_MS = 16  # 60 fps only while something sweeps: ripples, the acknowledgement outline
 FRAME_REST_MS = 50  # 20 fps while nothing happens: the flame only sways by about a pixel then
+RESTING = ("listening", "muted", "offline")
 FRAME_IDLE_MS = 33  # ~30 fps for the breathing flame / working glow (the easing is time-based, so it's smooth)
 
 
@@ -69,61 +82,32 @@ def _icon_font() -> str:
 
 
 ICONS = {"mic": "", "mic_off": "", "keyboard": "", "stop": None,  # plain ■ reads better
-         "check": "", "close": ""}
-FALLBACK = {"mic": "🎤", "mic_off": "🔇", "keyboard": "⌨", "stop": "■", "check": "✓", "close": "✕"}
+         "eye": "\ue7b3", "eye_off": "\ued1a", "check": "", "close": ""}
+FALLBACK = {"mic": "🎤", "mic_off": "🔇", "keyboard": "⌨", "eye": "👁", "eye_off": "🚫", "stop": "■", "check": "✓", "close": "✕"}
 
 
 class FlameOrb(QWidget):
-    """Animated state indicator: the flame plus ripples that show the mic is live and hearing you."""
+    """The flame: it breathes, grows with your voice and hallflame's, and goes grey when it can't hear you."""
 
     # per state: (flame scale, brightness)
-    TARGETS = {"idle": (1.0, 0.85), "listening": (1.05, 0.95), "speaking": (1.12, 1.0),
-               "working": (1.02, 0.95), "approval": (1.02, 1.0)}
-    HEAR_THRESHOLD = 0.06   # mic level that counts as "hearing a voice"
-    RIPPLE_LIFE = 0.85      # seconds a ripple takes to spread and fade
+    TARGETS = {"hearing": (1.05, 1.0), "speaking": (1.10, 1.0), "thinking": (1.03, 0.95), "working": (1.05, 1.0),
+               "approval": (1.02, 1.0), "muted": (0.94, 0.6), "offline": (0.94, 0.55), "connecting": (0.94, 0.6)}
 
     def __init__(self, size: int = ORB_SIZE):
         super().__init__()
         self.setFixedSize(size, size)
-        self.state = "idle"
+        self.state = "listening"  # (overlay/presence.py)
         self.level = 0.0       # mic level 0..1
-        self.muted = False
-        self.online = True     # False: no connection, so no "listening" ripples (they'd be a lie)
         self.playback_level: Callable[[], float] = lambda: 0.0  # hallflame's voice loudness 0..1
-        self._scale, self._bright, self._ring = 1.0, 0.85, 0.0  # eased current values
-        self._ripples: list[tuple[float, float, str]] = []      # (born, strength, "hear" | "speak")
-        self._last_spawn = 0.0
+        self._scale, self._bright, self._color = 1.0, 0.9, 1.0  # eased current values
         self._t0 = time.monotonic()
         self._last = self._t0
         # no timer of its own: the Overlay drives every frame (two free-running timers doubled the repaints,
         # and on a translucent window each orb repaint repaints the whole pill under it anyway)
 
-    def wants_fast(self) -> bool:
-        """Ripples are spreading: they need 60 fps to look smooth."""
-        return bool(self._ripples)
-
-    def at_rest(self) -> bool:
-        """Nobody is talking and nothing is running: only the slow breathing is left to draw."""
-        return (self.state in ("idle", "listening") and self.level < self.HEAR_THRESHOLD
-                and not self._ripples and self._ring < 0.02)
-
     def set_level(self, level: float) -> None:
         # smooth: rise fast, fall slowly
         self.level = max(min(1.0, level), self.level * 0.85)
-
-    def _spawn(self, now: float) -> None:
-        """New ripples while it hears you (mic) or while it speaks (playback), faster when louder."""
-        if self.muted or not self.online:
-            return
-        speak = self.playback_level() if self.state == "speaking" else 0.0
-        hear = self.level if self.state != "speaking" else 0.0
-        kind, strength = ("speak", speak) if speak > hear else ("hear", hear)
-        if strength < self.HEAR_THRESHOLD:
-            return
-        gap = 0.42 - 0.24 * min(1.0, strength * 2)
-        if now - self._last_spawn >= gap:
-            self._last_spawn = now
-            self._ripples.append((now, min(1.0, 0.35 + strength * 1.6), kind))
 
     def paintEvent(self, _e) -> None:  # noqa: N802
         from hallflame.overlay.flame import paint_flame
@@ -131,86 +115,104 @@ class FlameOrb(QWidget):
         now = time.monotonic()
         t, dt = now - self._t0, min(0.1, now - self._last)
         self._last = now
-        scale, bright = self.TARGETS.get(self.state, self.TARGETS["idle"])
-        if self.state == "idle":
-            scale += 0.02 * math.sin(t * 1.6)  # slow breathing
-        elif self.state == "listening":
+        scale, bright = self.TARGETS.get(self.state, (1.0, 0.9))
+        if self.state == "hearing":
             scale += 0.12 * min(1.0, self.level * 3)  # grows with your voice
         elif self.state == "speaking":
-            scale += 0.05 * math.sin(t * 9) * math.sin(t * 3.1)
-        if self.muted:
-            bright = 0.45
-        elif not self.online:
-            bright = 0.6
+            scale += 0.10 * min(1.0, self.playback_level() * 2)
+        elif self.state not in ("muted", "offline"):
+            scale += 0.02 * math.sin(t * 1.6)  # slow breathing
+        color = 0.0 if self.state in ("muted", "offline", "connecting") else 1.0
         # ease toward the target instead of jumping between states
         k = 1 - math.exp(-dt * 10)
         self._scale += (scale - self._scale) * k
         self._bright += (bright - self._bright) * k
-        ring_target = 1.0 if self.state in ("working", "approval") else 0.0
-        self._ring += (ring_target - self._ring) * (1 - math.exp(-dt * 8))
+        self._color += (color - self._color) * k
+        p = QPainter(self)
+        still = self.state in ("muted", "offline")
+        paint_flame(p, QRectF(self.rect()).adjusted(3, 3, -3, -3), t=None if still else t, intensity=self._bright,
+                    scale=self._scale, color=self._color)
+        p.end()
 
+
+class StateSign(QWidget):
+    """The small moving sign next to the flame: voice bars, thinking dots, a working spinner, a check…"""
+
+    BARS = 5
+    SHAPE = (0.55, 0.85, 1.0, 0.8, 0.5)  # how much each bar answers to the loudness
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(24, 20)
+        self.state = "listening"
+        self.since = self._t0 = time.monotonic()
+        self.loudness: Callable[[], float] = lambda: 0.0
+        self._bars = [0.0] * self.BARS
+
+    def set_state(self, state: str) -> None:
+        if state != self.state:
+            self.state, self.since = state, time.monotonic()
+
+    def paintEvent(self, _e) -> None:  # noqa: N802
+        now = time.monotonic()
+        t, age = now - self._t0, now - self.since
+        color = QColor(STATE_COLORS[self.state])
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         c = QPointF(self.width() / 2, self.height() / 2)
-        outer = self.width() / 2 - 1.0
-        self._paint_ripples(p, c, outer, now, t)
-        inset = 5
-        paint_flame(p, QRectF(inset, inset, self.width() - 2 * inset, self.height() - 2 * inset),
-                    t=t, intensity=self._bright, scale=self._scale)
-        if self._ring > 0.02:
-            color = QColor(AMBER if self.state == "approval" else FLAME)
-            color.setAlphaF(self._ring)
-            p.setPen(QPen(color, 2.0, Qt.SolidLine, Qt.RoundCap))
+        line = QPen(color, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        if self.state in ("listening", "hearing", "speaking"):
+            loud = min(1.0, self.loudness() * (2.0 if self.state == "speaking" else 3.0))
+            if self.state == "listening":
+                loud = 0.0  # (background noise isn't you)
+            for i in range(self.BARS):
+                wave = 0.5 + 0.5 * math.sin(t * (2.0 if loud == 0 else 11.0) - i * 1.1)
+                want = 0.10 + 0.10 * wave if loud == 0 else self.SHAPE[i] * loud * (0.55 + 0.45 * wave) + 0.16
+                self._bars[i] += (min(1.0, want) - self._bars[i]) * 0.4
+                h = max(3.0, self._bars[i] * 17)
+                p.drawRoundedRect(QRectF(c.x() - 10.5 + i * 4.5, c.y() - h / 2, 3, h), 1.5, 1.5)
+        elif self.state == "thinking":
+            for i in range(3):
+                up = max(0.0, math.sin(t * 6 - i * 0.9))
+                color.setAlphaF(0.45 + 0.55 * up)
+                p.setBrush(color)
+                p.drawEllipse(QPointF(c.x() - 7 + i * 7, c.y() + 1.5 - 3.5 * up), 2.3, 2.3)
+        elif self.state in ("working", "connecting"):
+            soft = QColor(color)
+            soft.setAlphaF(0.22)
+            ring = QRectF(c.x() - 6.5, c.y() - 6.5, 13, 13)
             p.setBrush(Qt.NoBrush)
-            rect = QRectF(1.5, 1.5, self.width() - 3, self.height() - 3)
-            if self.state == "approval":
-                p.drawEllipse(rect)
-            else:
-                # a comet-like arc that speeds up and slows down as it goes round
-                angle = (t * 300 + 40 * math.sin(t * 2.2)) % 360
-                p.drawArc(rect, int(-angle * 16), int(110 * 16))
-        if self.muted:  # small slashed dot, bottom-right
-            d = QPointF(self.width() - 6.5, self.height() - 6.5)
-            p.setPen(QPen(QColor(255, 255, 255, 230), 1.2))
-            p.setBrush(QColor(63, 63, 70))
-            p.drawEllipse(d, 4.6, 4.6)
-            p.setPen(QPen(QColor(255, 255, 255), 1.4, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(QPointF(d.x() - 2.2, d.y() + 2.2), QPointF(d.x() + 2.2, d.y() - 2.2))
+            p.setPen(QPen(soft, 2.4))
+            p.drawEllipse(ring)
+            p.setPen(QPen(color, 2.4, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(ring, int(-(t * 330 % 360) * 16), 100 * 16)
+        elif self.state in ("approval", "paused"):
+            for dx in (-4.6, 1.6):
+                p.drawRoundedRect(QRectF(c.x() + dx, c.y() - 5.5, 3, 11), 1.2, 1.2)
+        elif self.state == "done":  # the check draws itself
+            u = min(1.0, age / 0.22)
+            a, b, d = QPointF(c.x() - 5.5, c.y() + 0.5), QPointF(c.x() - 1.5, c.y() + 4.5), QPointF(c.x() + 6, c.y() - 4.5)
+            path = QPainterPath(a)
+            first = min(1.0, u / 0.4)
+            path.lineTo(a + (b - a) * first)
+            if u > 0.4:
+                path.lineTo(b + (d - b) * ((u - 0.4) / 0.6))
+            p.setPen(line)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+        elif self.state == "stopped":
+            p.drawRoundedRect(QRectF(c.x() - 4.5, c.y() - 4.5, 9, 9), 2, 2)
+        elif self.state == "error":
+            p.drawRoundedRect(QRectF(c.x() - 1.5, c.y() - 7, 3, 8.5), 1.5, 1.5)
+            p.drawEllipse(QPointF(c.x(), c.y() + 5.2), 1.8, 1.8)
+        elif self.state in ("muted", "offline"):  # flat bars, crossed out: nothing gets in
+            for i in range(self.BARS):
+                p.drawRoundedRect(QRectF(c.x() - 10.5 + i * 4.5, c.y() - 1.5, 3, 3), 1.5, 1.5)
+            p.setPen(QPen(color, 1.8, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(c.x() - 6, c.y() + 7), QPointF(c.x() + 6, c.y() - 7))
         p.end()
-
-    def _paint_ripples(self, p: QPainter, c: QPointF, outer: float, now: float, t: float) -> None:
-        self._spawn(now)
-        self._ripples = [r for r in self._ripples if now - r[0] < self.RIPPLE_LIFE]
-        inner = outer * 0.42
-        p.setBrush(Qt.NoBrush)
-        # mic live and connected, nothing heard: a faint breathing ring says "I'm listening"
-        if not self.muted and self.online and self.state in ("idle", "listening") and not self._ripples:
-            a = 0.10 + 0.07 * (0.5 + 0.5 * math.sin(t * 2 * math.pi / 4.0))
-            col = QColor(FLAME)
-            col.setAlphaF(a)
-            p.setPen(QPen(col, 1.2))
-            p.drawEllipse(c, outer - 1.5, outer - 1.5)
-        for born, strength, kind in self._ripples:
-            age = (now - born) / self.RIPPLE_LIFE
-            ease = 1 - (1 - age) ** 2
-            r = inner + (outer - inner) * ease
-            col = QColor(FLAME) if kind == "hear" else QColor(AMBER)
-            col.setAlphaF(max(0.0, strength * (1 - age) * (0.85 if kind == "hear" else 0.6)))
-            if kind == "hear":
-                # heat wave: the ring shimmers as it spreads
-                path = QPainterPath()
-                n = 36
-                for i in range(n + 1):
-                    th = 2 * math.pi * i / n
-                    rr = r + 0.9 * strength * math.sin(th * 6 + t * 9 + born * 3)
-                    pt = QPointF(c.x() + rr * math.cos(th), c.y() + rr * math.sin(th))
-                    path.moveTo(pt) if i == 0 else path.lineTo(pt)
-                p.setPen(QPen(col, 1.5))
-                p.drawPath(path)
-            else:
-                # hallflame talking: a smooth, softer wave (dashed), so it reads differently from yours
-                p.setPen(QPen(col, 1.3, Qt.DashLine, Qt.RoundCap))
-                p.drawEllipse(c, r, r)
 
 
 class NetIcon(QWidget):
@@ -320,6 +322,8 @@ class Overlay(QWidget):
     backdrop_ready = Signal(object)   # blurred backdrop (QImage) from the capture thread
     ack_changed = Signal(str)         # "received" | "error" | "done": the outline acknowledges it
     net_changed = Signal(str, str)    # network state ("good" | "slow" | "offline" | "connecting"), detail
+    acting_changed = Signal(bool, str)  # an instant command starts / ends ("done" | "error" | "")
+    paused_changed = Signal(bool)     # you took / let go of the mouse during a task
     mic_toggle_requested = Signal()   # Ctrl+Alt+Space (from the keyboard-hook thread): flip the mic button
     approval_cancelled = Signal()     # the approval was settled elsewhere (Stop, Esc, voice, task end)
 
@@ -333,7 +337,8 @@ class Overlay(QWidget):
     def __init__(self, on_text: Callable[[str], None], on_stop: Callable[[], None],
                  on_mute: Callable[[bool], None], on_quit: Callable[[], None] | None = None,
                  on_resume: Callable[[], None] | None = None, on_hush: Callable[[], None] | None = None,
-                 on_change_key: Callable[[], None] | None = None):
+                 on_change_key: Callable[[], None] | None = None,
+                 on_share: Callable[[bool], None] | None = None, private=None):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_AlwaysShowToolTips)  # the pill never becomes the active window, but has tooltips
@@ -342,6 +347,8 @@ class Overlay(QWidget):
         self._on_quit = on_quit or QApplication.quit
         self._on_hush = on_hush or (lambda: None)
         self._on_change_key = on_change_key
+        self._private = private  # the list of apps hallflame never looks at (PrivateList in __main__)
+        self.presence = Presence()
         if on_change_key is not None:
             self.change_key_requested.connect(lambda bad: on_change_key(bad))
         self._drag: QPointF | None = None
@@ -365,6 +372,15 @@ class Overlay(QWidget):
                                            easingCurve=QEasingCurve.OutCubic, startValue=0.0, endValue=1.0)
 
         self.orb = FlameOrb(ORB_SIZE)
+        self.sign = StateSign()
+        self.sign.loudness = lambda: (self.orb.playback_level() if self.presence.voice == "speaking"
+                                      else self.orb.level)
+        self.word = QLabel("")
+        self.word.setFont(ui_font(12))
+        self.word.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        self._word_state = ""
+        # one width for all of them: the pill doesn't twitch from Thinking to Working to Done
+        self._word_width = max(QFontMetrics(ui_font(12)).horizontalAdvance(w) for w in WORDS.values()) + 6
         self.net = NetIcon()
         self._ack: tuple[str, float] | None = None  # outline animation: (kind, start)
         self._noise = _noise_texture()
@@ -385,6 +401,11 @@ class Overlay(QWidget):
                                             self._layout_controls()))
         self.kbd = IconButton("keyboard", "Type a command")
         self.kbd.clicked.connect(self._toggle_input)
+        self.eye = IconButton("eye", "")
+        self.eye.setCheckable(True)  # checked = not sharing
+        self.eye.toggled.connect(lambda off: ((on_share or (lambda _on: None))(not off), self._show_eye()))
+        self._share_optional = on_share is not None
+        self._show_eye()
         self.stop = IconButton("stop", "Stop (or press Esc twice)", danger=True)
         self.stop.clicked.connect(on_stop)
 
@@ -402,9 +423,11 @@ class Overlay(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
         row.addWidget(self.orb)
+        row.addWidget(self.sign)
+        row.addWidget(self.word)
         row.addWidget(self.net)
         row.addWidget(self.text, 1)
-        for w in (self.allow, self.deny, self.mic, self.kbd, self.stop):
+        for w in (self.allow, self.deny, self.mic, self.eye, self.kbd, self.stop):
             row.addWidget(w)
 
         self.input = QLineEdit(placeholderText="Tell hallflame what to do…")
@@ -425,23 +448,26 @@ class Overlay(QWidget):
         root.addLayout(row)
         root.addWidget(self.input)
 
+        self._stop_timer = QTimer(self, singleShot=True, interval=STOP_AFTER_MS, timeout=self._layout_controls)
         self._notice_timer = QTimer(self, singleShot=True, timeout=self._clear_text)
 
         self.status_changed.connect(self._on_status)
         self.caption_changed.connect(lambda _t: None)  # captions are not shown (no commentary)
         self.state_changed.connect(self._set_state)
-        self.level_changed.connect(self.orb.set_level)
+        self.level_changed.connect(self._on_level)
+        self.acting_changed.connect(self._set_acting)
+        self.paused_changed.connect(self._set_paused)
         self.approval_requested.connect(self._show_approval)
         self.notice.connect(self._show_notice)
         self.ack_changed.connect(self._start_ack)
         self.net_changed.connect(self._set_net)
-        self.mic.toggled.connect(lambda m: setattr(self.orb, "muted", m))
+        self.mic.toggled.connect(self._set_muted)
         # the button is the one source of truth for mute: toggle() flips it on the GUI thread and emits
         # toggled once, which updates voice, icon and flame together
         self.mic_toggle_requested.connect(self.mic.toggle)
         self.approval_cancelled.connect(self._cancel_approval)
 
-        self._layout_controls()
+        self._show_state()
 
     # ---------------------------------------------------------------- public
 
@@ -459,8 +485,74 @@ class Overlay(QWidget):
             return
         if low.startswith(self.SHOW_STATUS):
             self._show_notice(text)
+        if low.startswith("stopped"):
+            self.presence.flash("stopped")
         if low.startswith(self.ERROR_STATUS):
+            self.presence.flash("error")
             self._start_ack("error")
+        self._show_state()
+
+    # ---------------------------------------------------------------- what hallflame is doing
+
+    def _show_state(self) -> None:
+        """Bring flame, sign and word in line with the current state (cheap; runs every frame)."""
+        state = self.presence.state()
+        self.orb.state = state
+        self.sign.set_state(state)
+        # a sentence is showing (or Allow / Deny): it says more than the word
+        word = "" if not self.text.isHidden() else self.presence.word(hover=self._hover)
+        if word == self.word.text() and state == self._word_state:
+            return
+        self._word_state = state
+        self.word.setText(word)
+        self.word.setStyleSheet(f"color: {STATE_COLORS[state].name()};")
+        for w in (self.sign, self.word):
+            w.setToolTip(TIPS[state])
+        self._layout_controls()
+
+    def _on_level(self, level: float) -> None:
+        self.orb.set_level(level)
+        self.presence.level(level)
+
+    def _set_muted(self, muted: bool) -> None:
+        self.presence.muted = muted
+        self._show_state()
+
+    def _set_paused(self, paused: bool) -> None:
+        self.presence.paused = paused
+        self._show_state()
+
+    def _set_acting(self, on: bool, outcome: str) -> None:
+        """An instant command ("open Chrome") starts or ends."""
+        self.presence.acting = on
+        if on:
+            self._stop_timer.start()
+        else:
+            self._stop_timer.stop()
+        self._set_busy(outcome)
+
+    def _set_busy(self, outcome: str) -> None:
+        was, self._busy = self._busy, self.presence.busy
+        if self._busy:
+            self._kick()  # soft working outline
+        elif was:
+            self.presence.paused = False
+            if outcome:
+                self.presence.flash(outcome)
+                self._start_ack(outcome)
+        self._show_state()
+        self._layout_controls()
+
+    def _show_eye(self) -> None:
+        off = self.eye.isChecked()
+        self.eye.set_icon("eye_off" if off else "eye")
+        self.eye.setToolTip("Screen sharing is off: hallflame looks only while doing a task. Click to turn it on"
+                            if off else "hallflame can see the window you're in. Click to turn that off")
+        if hasattr(self, "content"):
+            self._layout_controls()
+
+    def set_sharing(self, on: bool) -> None:
+        self.eye.setChecked(not on)
 
     # ---------------------------------------------------------------- acknowledgement outline
 
@@ -474,8 +566,9 @@ class Overlay(QWidget):
 
     def _set_net(self, state: str, detail: str) -> None:
         self.net.set_state(state, detail)
-        self.orb.online = state not in ("offline", "connecting")
-        visible = state != "good"
+        self.presence.net = state
+        self._show_state()
+        visible = state in ("slow", "offline")
         if visible != self.net.isVisible():
             self.net.setVisible(visible)
             self._layout_controls()
@@ -487,17 +580,19 @@ class Overlay(QWidget):
     def _animate(self) -> None:
         """One frame: repaint only what moves, as often as it needs."""
         now = time.monotonic()
+        self._show_state()
         if self._ack and now - self._ack[1] > self.ACK_SECONDS.get(self._ack[0], 1.0):
             self._ack = None
             self.update()  # one last frame wipes the finished outline
         elif self._ack is not None or self._busy:
             self.update()  # the outline moves: the whole pill (this repaints the flame too)
         else:
-            self.orb.update()  # only the flame moves
-        if self._ack is not None or self.orb.wants_fast():
+            self.orb.update()  # only the flame and its sign move
+            self.sign.update()
+        if self._ack is not None:
             want = FRAME_FAST_MS
         else:
-            want = FRAME_REST_MS if self.orb.at_rest() else FRAME_IDLE_MS
+            want = FRAME_REST_MS if self.presence.state(now) in RESTING else FRAME_IDLE_MS
         if self._anim.interval() != want:
             self._anim.setInterval(want)
 
@@ -506,6 +601,7 @@ class Overlay(QWidget):
             return
         self.text.setText(text)
         self.text.show()
+        self._show_state()
         self._notice_timer.start(self.NOTICE_SECONDS * 1000)
         self._layout_controls()
 
@@ -513,29 +609,28 @@ class Overlay(QWidget):
         if not self._approval:
             self.text.setText("")
             self.text.hide()
+            self._show_state()
             self._layout_controls()
 
     def _set_state(self, state: str) -> None:
-        was_busy = self._busy
-        self._busy = state == "working"
-        if self._busy:
-            self._kick()  # soft working outline
-        elif was_busy:
-            self._start_ack("done")
-            if self._approval:  # backstop: the task ended (even by an exception) while it waited.
-                self._decide(False)  # Answer it too: a hidden card must not leave the question open
-        if not self._approval:
-            self.orb.state = state
-        self._layout_controls()
+        """From the agent: "working" / "idle" (a task starts / ends). From the voice session: the rest."""
+        if state not in ("working", "idle"):
+            self.presence.voice = state
+            self._show_state()
+            return
+        self.presence.task = state == "working"
+        if state == "idle" and self._approval:  # backstop: the task ended (even by an exception) while it waited.
+            self._decide(False)  # Answer it too: a hidden card must not leave the question open
+        self._set_busy("done")
 
     def _show_approval(self, reason: str) -> None:
-        self._approval = True
+        self._approval = self.presence.approval = True
         self._notice_timer.stop()
-        self.orb.state = "approval"
         self.text.setText(f"Allow: {reason}?")
         self.text.show()
         self.allow.show()
         self.deny.show()
+        self._show_state()
         self._layout_controls()
 
     def _decide(self, ok: bool) -> None:
@@ -547,10 +642,9 @@ class Overlay(QWidget):
         """Dismiss the Allow/Deny card (safe to call when none is showing)."""
         if not self._approval:
             return
-        self._approval = False
+        self._approval = self.presence.approval = False
         self.allow.hide()
         self.deny.hide()
-        self.orb.state = "working" if self._busy else "idle"
         self._clear_text()
         self.update()  # amber edge off
 
@@ -558,8 +652,12 @@ class Overlay(QWidget):
         """Compact by default: just the flame. Controls appear on hover, while working, or when muted."""
         show = self._hover or not self.input.isHidden() or self._approval
         self._fade(self.mic, show or self.mic.isChecked())
+        self._fade(self.eye, self._share_optional and (show or self.eye.isChecked()))
         self._fade(self.kbd, show)
-        self._fade(self.stop, self._busy)
+        # Stop: at once for a task; for a quick command only when it isn't that quick
+        self._fade(self.stop, self.presence.task or self.presence.acting and not self._stop_timer.isActive())
+        self.word.setFixedWidth(self._word_width if self.word.text() else 0)
+        self.word.setHidden(not self.word.text())
         self.text.setFixedWidth(0 if self.text.isHidden() else 260)
         self.content.layout().activate()
         target = self.content.sizeHint()
@@ -854,6 +952,7 @@ class Overlay(QWidget):
 
     def enterEvent(self, _e) -> None:  # noqa: N802
         self._hover = True
+        self._show_state()
         self._layout_controls()
 
     def leaveEvent(self, _e) -> None:  # noqa: N802
@@ -865,6 +964,7 @@ class Overlay(QWidget):
             return
         # if Windows refused to activate the pill (foreground lock), no ActivationChange ever comes
         self._close_idle_input()
+        self._show_state()
         self._layout_controls()
 
     def contextMenuEvent(self, e) -> None:  # noqa: N802
@@ -874,8 +974,15 @@ class Overlay(QWidget):
         menu.setStyleSheet(f"QMenu {{ background: #ffffff; color: {TEXT}; border: 1px solid #e4e4e7;"
                            " border-radius: 8px; padding: 4px; font: 12px 'Segoe UI'; }"
                            " QMenu::item { padding: 6px 18px; border-radius: 6px; }"
-                           " QMenu::item:selected { background: #f4f4f5; }")
+                           " QMenu::item:selected { background: #f4f4f5; }"
+                           " QMenu::item:disabled { color: #a1a1aa; }")
         menu.addAction("Type a command", self._toggle_input)
+        if self._share_optional:
+            share = menu.addAction("Let hallflame see my screen", self.eye.toggle)
+            share.setCheckable(True)
+            share.setChecked(not self.eye.isChecked())
+        if self._private is not None:
+            self._add_private_menu(menu)
         if self._on_change_key is not None:
             menu.addAction("API keys and model…", lambda: self._on_change_key(False))
         menu.addAction("Move back to the top", lambda: (setattr(self, "_anchored", True), self._reanchor()))
@@ -893,6 +1000,21 @@ class Overlay(QWidget):
                 self._set_activatable(False)
                 if chosen is None and before and self._foreground() == int(self.winId()):
                     self._give_focus(before)  # dismissed: back to where you were typing
+
+    def _add_private_menu(self, menu) -> None:
+        """Apps hallflame never looks at: the one you're in, and the list (click one to take it off)."""
+        sub = menu.addMenu("Apps it never looks at")
+        sub.setStyleSheet(menu.styleSheet())
+        front, listed = self._private.front(), self._private.names()
+        if front and front[0].lower() not in (n.lower() for n in listed):
+            sub.addAction(f"Add {front[1][:40]}", lambda: self._private.toggle(front[0]))
+            sub.addSeparator()
+        for name in listed:
+            item = sub.addAction(name.removesuffix(".exe"), lambda n=name: self._private.toggle(n))
+            item.setCheckable(True)
+            item.setChecked(True)
+        if not listed:
+            sub.addAction("(none yet)").setEnabled(False)
 
     @staticmethod
     def _show_menu(menu, pos):

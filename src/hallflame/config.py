@@ -8,6 +8,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from hallflame.perception import private
+
 
 def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
     v = os.getenv(name, default).strip().lower()
@@ -17,6 +19,12 @@ def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
 def _flag(name: str, default: bool) -> bool:
     v = os.getenv(name)
     return default if v is None else v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _names(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """A comma-separated list; set but empty means none."""
+    v = os.getenv(name)
+    return default if v is None else tuple(x.strip() for x in v.split(",") if x.strip())
 
 
 def _default_workflows() -> Path:
@@ -113,6 +121,7 @@ class Settings:
     talk: str = "silent"  # "silent" (default: only questions + failures) | "brief" | "chatty"
     echo_guard: bool = True  # mute the mic while hallflame is speaking
     screen_feed: bool = True  # stream the active window to the voice model (Skydive-style)
+    private_apps: tuple[str, ...] = private.DEFAULT  # apps hallflame never looks at
     start_muted: bool = False  # start with the microphone off (Ctrl+Alt+Space / the mic button turns it on)
 
     # Task brain
@@ -150,6 +159,7 @@ class Settings:
             talk=_choice("HALLFLAME_TALK", "silent", ("silent", "brief", "chatty")),
             echo_guard=_flag("HALLFLAME_ECHO_GUARD", True),
             screen_feed=_flag("HALLFLAME_SCREEN_FEED", True),
+            private_apps=_names("HALLFLAME_PRIVATE_APPS", private.DEFAULT),
             start_muted=_flag("HALLFLAME_START_MUTED", False),
             planner_provider=_choice("HALLFLAME_PLANNER", "auto",
                                      ("auto", "groq", "nvidia", "openrouter", "gemini", "claude", "openai",
