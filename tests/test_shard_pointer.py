@@ -135,8 +135,9 @@ def test_a_pointer_that_cant_be_changed_is_left_alone(windows):
     p = syscursor.SystemPointer(lambda s: (b"", 40, (3, 3)))
     p.show("working")
     assert p.state is None and windows.restored == 1 and not syscursor.marker().exists()
-    p.show("done")
-    assert len(windows.set) == 1, "not tried again and again"
+    for _ in range(5):
+        p.show("done")
+    assert len(windows.set) == syscursor.MAX_FAILS, "not tried again and again"
 
 
 def test_leftover_shard_is_restored_only_if_hallflame_left_it(windows):
@@ -224,3 +225,21 @@ def test_a_needed_ok_is_asked_for_out_loud(voice):
         await asyncio.sleep(0.5)
     asyncio.run(go())
     assert 'click "Send"' in voice._session.sent[0].response["update"]
+
+
+# ---------------------------------------------------------------- answers you asked for
+
+
+@pytest.mark.parametrize("args,result,spoken", [
+    ({"task": "send it"}, "done: sent", False),  # you can see that it happened
+    ({"task": "send it, tell me the number", "answer": True}, "done: sent, number 4471", True),
+    ({"task": "send it"}, "failed: no such button", True)])
+def test_a_finished_task_is_only_spoken_when_you_asked_for_the_answer(voice, args, result, spoken):
+    from google.genai import types
+
+    voice.call.args = args
+    asyncio.run(voice._replier(voice._session, voice.call)(result))
+    sent = voice._session.sent[0]
+    want = types.FunctionResponseScheduling.WHEN_IDLE if spoken else types.FunctionResponseScheduling.SILENT
+    assert sent.scheduling == want and sent.response["result"] == result
+    assert ("next" in sent.response) == (args.get("answer") is True)

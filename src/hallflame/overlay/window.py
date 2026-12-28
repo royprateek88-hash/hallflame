@@ -51,12 +51,12 @@ STOP_AFTER_MS = 700  # an instant command gets the Stop button only if it takes 
 # state -> the colour of its sign and word (dark enough to read on light glass)
 STATE_COLORS = {"listening": QColor(21, 150, 70), "hearing": QColor(21, 150, 70), "thinking": QColor(214, 84, 10),
                 "working": QColor(214, 84, 10), "speaking": QColor(205, 40, 95), "approval": QColor(180, 100, 0),
-                "paused": QColor(180, 100, 0), "muted": QColor(95, 95, 105), "connecting": QColor(180, 100, 0),
+                "paused": QColor(180, 100, 0), "muted": QColor(95, 95, 105), "nomic": QColor(95, 95, 105), "connecting": QColor(180, 100, 0),
                 "offline": QColor(205, 35, 55), "done": QColor(21, 150, 70), "stopped": QColor(95, 95, 105),
                 "error": QColor(205, 35, 55)}
 FRAME_FAST_MS = 16  # 60 fps only while something sweeps: ripples, the acknowledgement outline
 FRAME_REST_MS = 50  # 20 fps while nothing happens: the flame only sways by about a pixel then
-RESTING = ("listening", "muted", "offline")
+RESTING = ("listening", "muted", "nomic", "offline")
 FRAME_IDLE_MS = 33  # ~30 fps for the breathing flame / working glow (the easing is time-based, so it's smooth)
 
 
@@ -91,7 +91,7 @@ class FlameOrb(QWidget):
 
     # per state: (flame scale, brightness)
     TARGETS = {"hearing": (1.05, 1.0), "speaking": (1.10, 1.0), "thinking": (1.03, 0.95), "working": (1.05, 1.0),
-               "approval": (1.02, 1.0), "muted": (0.94, 0.6), "offline": (0.94, 0.55), "connecting": (0.94, 0.6)}
+               "approval": (1.02, 1.0), "muted": (0.94, 0.6), "nomic": (0.94, 0.6), "offline": (0.94, 0.55), "connecting": (0.94, 0.6)}
 
     def __init__(self, size: int = ORB_SIZE):
         super().__init__()
@@ -120,9 +120,9 @@ class FlameOrb(QWidget):
             scale += 0.12 * min(1.0, self.level * 3)  # grows with your voice
         elif self.state == "speaking":
             scale += 0.10 * min(1.0, self.playback_level() * 2)
-        elif self.state not in ("muted", "offline"):
+        elif self.state not in ("muted", "nomic", "offline"):
             scale += 0.02 * math.sin(t * 1.6)  # slow breathing
-        color = 0.0 if self.state in ("muted", "offline", "connecting") else 1.0
+        color = 0.0 if self.state in ("muted", "nomic", "offline", "connecting") else 1.0
         # ease toward the target instead of jumping between states
         k = 1 - math.exp(-dt * 10)
         self._scale += (scale - self._scale) * k
@@ -207,7 +207,7 @@ class StateSign(QWidget):
         elif self.state == "error":
             p.drawRoundedRect(QRectF(c.x() - 1.5, c.y() - 7, 3, 8.5), 1.5, 1.5)
             p.drawEllipse(QPointF(c.x(), c.y() + 5.2), 1.8, 1.8)
-        elif self.state in ("muted", "offline"):  # flat bars, crossed out: nothing gets in
+        elif self.state in ("muted", "nomic", "offline"):  # flat bars, crossed out: nothing gets in
             for i in range(self.BARS):
                 p.drawRoundedRect(QRectF(c.x() - 10.5 + i * 4.5, c.y() - 1.5, 3, 3), 1.5, 1.5)
             p.setPen(QPen(color, 1.8, Qt.SolidLine, Qt.RoundCap))
@@ -321,6 +321,7 @@ class Overlay(QWidget):
     change_key_requested = Signal(bool)  # True = the current key was rejected (thread-safe)
     backdrop_ready = Signal(object)   # blurred backdrop (QImage) from the capture thread
     ack_changed = Signal(str)         # "received" | "error" | "done": the outline acknowledges it
+    mic_found_changed = Signal(bool)  # Windows has a microphone (or not)
     net_changed = Signal(str, str)    # network state ("good" | "slow" | "offline" | "connecting"), detail
     acting_changed = Signal(bool, str)  # an instant command starts / ends ("done" | "error" | "")
     paused_changed = Signal(bool)     # you took / let go of the mouse during a task
@@ -461,6 +462,7 @@ class Overlay(QWidget):
         self.notice.connect(self._show_notice)
         self.ack_changed.connect(self._start_ack)
         self.net_changed.connect(self._set_net)
+        self.mic_found_changed.connect(self._set_mic_found)
         self.mic.toggled.connect(self._set_muted)
         # the button is the one source of truth for mute: toggle() flips it on the GUI thread and emits
         # toggled once, which updates voice, icon and flame together
@@ -516,6 +518,10 @@ class Overlay(QWidget):
 
     def _set_muted(self, muted: bool) -> None:
         self.presence.muted = muted
+        self._show_state()
+
+    def _set_mic_found(self, found: bool) -> None:
+        self.presence.no_mic = not found
         self._show_state()
 
     def _set_paused(self, paused: bool) -> None:
@@ -613,15 +619,15 @@ class Overlay(QWidget):
             self._layout_controls()
 
     def _set_state(self, state: str) -> None:
-        """From the agent: "working" / "idle" (a task starts / ends). From the voice session: the rest."""
-        if state not in ("working", "idle"):
+        """From the agent: "working" / "idle" / "stopped" (a task starts / ends). From the voice session: the rest."""
+        if state not in ("working", "idle", "stopped"):
             self.presence.voice = state
             self._show_state()
             return
         self.presence.task = state == "working"
-        if state == "idle" and self._approval:  # backstop: the task ended (even by an exception) while it waited.
+        if state != "working" and self._approval:  # backstop: the task ended (even by an exception) while it waited.
             self._decide(False)  # Answer it too: a hidden card must not leave the question open
-        self._set_busy("done")
+        self._set_busy("stopped" if state == "stopped" else "done")
 
     def _show_approval(self, reason: str) -> None:
         self._approval = self.presence.approval = True

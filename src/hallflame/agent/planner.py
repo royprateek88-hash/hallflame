@@ -11,7 +11,7 @@ import logging
 import time
 
 from hallflame.agent.backends import Backend, ToolCall, Turn
-from hallflame.agent.core import Agent
+from hallflame.agent.core import GUIDE_TOOLS, Agent
 from hallflame.agent.tools import GUIDE_PROMPT
 
 log = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ class Planner:
     async def _run(self, task: str) -> str:
         agent = self.agent
         history: list[Turn] = []
-        recent: list[str] = []
+        recent: list[set[str]] = []  # per step: what was done, on which screen
         progress: list[str] = []
         pending: list[tuple[ToolCall, str]] = []
         nudge = ""
@@ -69,11 +69,14 @@ class Planner:
                 progress.append(f"User added: {extra}")
 
             note = ""
-            if len(recent) >= 3 and len(set(recent[-3:])) == 1:
+            # the same action in three steps in a row, and the screen is still the one it was done on
+            stuck = set.intersection(*recent[-3:]) if len(recent) >= 3 else set()
+            if (stuck := {f for f in stuck if f.endswith(_screen_hash(obs.text))}):
                 note = ("\n\nWARNING: your last 3 actions were identical and the screen did not change. "
                         "That approach is not working — do something different or ask_user.")
-                getattr(agent, "on_trouble", lambda *_a: None)(
-                    "Not working", f"{recent[-1].split(':')[0]} was done three times and nothing changed on the screen")
+                if any(f.split(":")[0] not in GUIDE_TOOLS | {"wait"} for f in stuck):  # (waiting isn't a failure)
+                    getattr(agent, "on_trouble", lambda *_a: None)(
+                        "Not working", "the same step was tried three times and nothing changed on the screen")
             done_so_far = "\n".join(progress[-12:]) or "(nothing yet)"
             text = (f"{mode_text}TASK: {task}\n\nProgress so far:\n{done_so_far}\n\n"
                     f"Current state (step {step}):\n{obs.text}{note}{nudge}")
@@ -86,6 +89,7 @@ class Planner:
             t_model = time.perf_counter() - t0
             history.append(reply)
             pending = []
+            recent.append(set())
             if not reply.tool_calls:
                 nudge = "\n\nRespond with a tool call."
                 continue
@@ -114,7 +118,7 @@ class Planner:
                     result = f"error: {type(exc).__name__}: {exc}"
                 if self.recorder:
                     self.recorder.record(call.name, args, result)
-                recent.append(_fingerprint(call.name, args, obs.text))
+                recent[-1].add(_fingerprint(call.name, args, obs.text))
                 progress.append(f"{len(progress) + 1}. {call.name} {_short(args)} — {why} → "
                                 f"{result.splitlines()[0][:140] if result else ''}")
                 pending.append((call, result))
@@ -146,8 +150,11 @@ def _short(args: dict) -> str:
 
 
 def _fingerprint(name: str, args: dict, screen_text: str) -> str:
-    h = hashlib.sha1(screen_text.encode("utf-8", "replace")).hexdigest()[:12]
-    return f"{name}:{sorted((k, str(v)) for k, v in args.items())}:{h}"
+    return f"{name}:{sorted((k, str(v)) for k, v in args.items())}:{_screen_hash(screen_text)}"
+
+
+def _screen_hash(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:12]
 
 
 def _shrink(history: list[Turn]) -> None:

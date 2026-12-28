@@ -28,6 +28,7 @@ class Player:
         self._buf = bytearray()
         self._lock = threading.Lock()
         self._stream = None
+        self.silent = False    # there are no speakers: drop the sound, or it would count as "speaking" forever
         self.last_audio = 0.0  # monotonic time audio was last played
         self._level = 0.0      # loudness of what's playing, 0..1 (the flame's "speaking" wave)
         self._level_at = 0.0
@@ -41,11 +42,13 @@ class Player:
 
     def close(self) -> None:
         if self._stream is not None:
-            self._stream.stop()
-            self._stream.close()
-            self._stream = None
+            stream, self._stream = self._stream, None
+            stream.stop()
+            stream.close()
 
     def write(self, data: bytes) -> None:
+        if self.silent:
+            return
         with self._lock:
             self._buf.extend(data)
 

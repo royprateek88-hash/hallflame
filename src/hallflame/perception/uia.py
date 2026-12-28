@@ -345,6 +345,7 @@ def capture(max_depth: int = 40, hwnd: int | None = None) -> Snapshot:
             snap = _walk(hwnd, max_depth)
         except Exception:  # it closed during the pause: the first read is still the best we have
             pass
-    if private.matching("", snap.window_title):  # the page changed to a private one while it was read
+    # the page changed to a private one, or the app was put on the list, while it was read
+    if private.is_private(hwnd) or private.matching("", snap.window_title):
         return Snapshot(private.TITLE, [], hwnd)
     return snap

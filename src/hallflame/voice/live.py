@@ -43,6 +43,7 @@ THINK_MAX = 10.0         # ...until this long (it was only noise, or the answer 
 EXPLAIN_AFTER = 1.5      # s a problem in a task must last before it's said out loud (most fix themselves at once)
 EXPLAIN_GAP = 8.0        # s between two such sentences, at least
 EXPLAIN_MAX = 4          # per task
+AUDIO_RETRY = 5.0        # s between looks for a microphone / speakers while there are none
 REPEAT_WINDOW = 2.5      # s: re-issuing a call the server cancelled after it ran gets "already done"
 TURN_MAX = 30.0          # s: a model turn with no end in sight stops blocking the screen feed
 INLINE_TOOLS = {"stop_task", "add_to_task"}  # only set flags: never queue them behind a running command
@@ -75,7 +76,8 @@ def voice_tools(non_blocking: bool = True) -> list[dict]:
 class LiveVoice:
     def __init__(self, settings: Settings, assistant: Assistant, on_caption=lambda _t: None,
                  on_level=lambda _l: None, on_voice_state=lambda _s: None, on_status=lambda _s: None,
-                 on_bad_key=lambda: None, on_ack=lambda _k: None, on_net=lambda _s, _d: None):
+                 on_bad_key=lambda: None, on_ack=lambda _k: None, on_net=lambda _s, _d: None,
+                 on_mic=lambda _found: None):
         self.settings = settings
         self.assistant = assistant
         self.player = Player(OUT_RATE)
@@ -98,6 +100,8 @@ class LiveVoice:
         self._on_bad_key = on_bad_key      # Gemini rejected the API key: ask for a new one
         self._on_ack = on_ack              # "received": hallflame got your request (the pill outline sweeps)
         self.health = NetHealth(on_net)    # network state for the pill's network icon
+        self._on_mic = on_mic              # a microphone is there (True) or not
+        self._mic = None                   # the open input stream
         self._asked_at: float | None = None  # when you last finished saying / typing something
         self._think_at: float | None = None  # your last words, while no answer to them has begun
         self._late_words = False    # this transcript belongs to a call that was already made
@@ -122,6 +126,7 @@ class LiveVoice:
         self._long: tuple | None = None         # (session, call) of the task running now, to speak during it
         self._explaining: asyncio.Task | None = None  # a sentence about a problem, about to be sent
         self._explained: list[tuple[float, str]] = []  # what was said during this task
+        self._ok_text = ""          # the approval being asked for out loud
         self._running_call = ""     # id of the instant command running right now
         self._quiet_until = 0.0     # a task's answer just went out: let the model start on it before updates
         self._starting_long = False  # a do_task / run_workflow is being started right now
@@ -165,17 +170,14 @@ class LiveVoice:
         )
 
     async def run(self) -> None:
-        import sounddevice as sd
-
         self._loop = asyncio.get_running_loop()
         self._mic_q = asyncio.Queue(maxsize=50)
         # Live sessions are only served on v1alpha for this key; v1beta/v1 return HTTP 404.
         client = genai.Client(api_key=self.settings.api_key, http_options={"api_version": "v1alpha"})
-        self.player.start()
         probes = asyncio.create_task(self.health.run_probes())
+        audio = asyncio.create_task(self._keep_audio())  # (typing works without a microphone too)
         attempt = 0
-        with sd.RawInputStream(samplerate=IN_RATE, channels=1, dtype="int16", blocksize=CHUNK,
-                               callback=self._mic_callback):
+        try:
             while True:
                 planned = False
                 try:
@@ -213,6 +215,66 @@ class LiveVoice:
                     self._on_status("Reconnecting…")
                 attempt += 1
                 await asyncio.sleep(delay)
+        finally:
+            audio.cancel()
+            probes.cancel()
+
+    async def _keep_audio(self) -> None:
+        """Open the microphone and the speakers; without one of them, keep looking until it's plugged in."""
+        found, looked = None, -AUDIO_RETRY
+        try:
+            while True:
+                complete = self._mic is not None and not self.player.silent
+                if not complete and time.monotonic() - looked >= AUDIO_RETRY and not self.player.playing:
+                    self._open_audio(again=found is not None)
+                    looked = time.monotonic()
+                    if (self._mic is not None) != found:
+                        found = self._mic is not None
+                        self._on_mic(found)
+                if self._mic is None:
+                    self._tick_state()  # (normally the microphone's callback does this)
+                await asyncio.sleep(0.1 if self._mic is None else 1.0)
+        finally:
+            self._close_audio()
+
+    def _open_audio(self, again: bool) -> None:
+        import sounddevice as sd
+
+        if again:  # PortAudio lists the devices once: start it anew to see one that was plugged in since
+            self._close_audio()
+            try:
+                sd._terminate()
+                sd._initialize()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("couldn't restart the audio system: %s", exc)
+        try:
+            self.player.start()
+            self.player.silent = False
+        except Exception as exc:  # noqa: BLE001 - PortAudioError: no output device
+            if not self.player.silent:
+                log.warning("no speakers: %s", exc)
+            self.player.silent = True
+        mic = None
+        try:
+            mic = sd.RawInputStream(samplerate=IN_RATE, channels=1, dtype="int16", blocksize=CHUNK,
+                                    callback=self._mic_callback)
+            mic.start()
+            self._mic = mic
+            log.info("microphone open")
+        except Exception as exc:  # noqa: BLE001 - PortAudioError: no input device
+            if not again:
+                log.warning("no microphone: %s", exc)
+            if mic is not None:
+                mic.close()
+
+    def _close_audio(self) -> None:
+        mic, self._mic = self._mic, None
+        for close in (mic.close if mic is not None else None, self.player.close):
+            try:
+                if close is not None:
+                    close()
+            except Exception as exc:  # noqa: BLE001 - the device is gone already
+                log.debug("audio close: %s", exc)
 
     async def _run_session(self, session) -> None:
         # a fresh connection: nothing is pending on it, and no reply is being spoken
@@ -314,37 +376,53 @@ class LiveVoice:
             "another way. Tell the user in ONE short sentence what isn't working and why, in plain words"))
 
     def ask_for_ok(self, reason: str) -> None:
-        self._say_soon("ok" + reason, 0.4, (
-            f"hallflame needs the user's OK for: {reason}. Allow and Deny are on the pill at the top of the screen. "
-            "Ask them in ONE short sentence to click one; you can't answer it for them"))
+        """The task waits for this answer, so it's always asked, whatever was said before."""
+        self.recovered()  # (a remark about an earlier problem would be wrong now)
+        if self._long is not None:
+            self._explaining = asyncio.create_task(self._say("", 0.4, (
+                f"hallflame needs the user's OK for: {reason}. Allow and Deny are on the pill at the top of the "
+                "screen. Ask them in ONE short sentence to click one; you can't answer it for them")))
 
     def recovered(self) -> None:
         """The next step worked (or the question was answered): nothing left to explain."""
         if self._explaining is not None:
             self._explaining.cancel()
             self._explaining = None
+        if self._ok_text:  # it still waits for a quiet moment or a new connection, and was answered meanwhile
+            self._pending_updates = [u for u in self._pending_updates if u[1] is not self._ok_text]
+            self._ok_text = ""
 
     def _say_soon(self, key: str, after: float, what: str) -> None:
         now = time.monotonic()
         if (self._long is None or self._explaining is not None or len(self._explained) >= EXPLAIN_MAX
                 or any(k == key for _t, k in self._explained)
-                or self._explained and now - self._explained[-1][0] < EXPLAIN_GAP and not key.startswith("ok")):
+                or self._explained and now - self._explained[-1][0] < EXPLAIN_GAP):
             return
         self._explaining = asyncio.create_task(self._say(key, after, what))
 
     async def _say(self, key: str, after: float, what: str) -> None:
+        """key "" = a question that must reach the user (an approval)."""
         await asyncio.sleep(after)
         self._explaining = None  # from here it's being sent: too late to take back
         if self._long is None:
             return
+        agent = self.assistant.agent
+        if any(e is not None and e.is_set() for e in (getattr(agent, "cancel", None), getattr(agent, "stopped", None))):
+            return  # you stopped it: "still on the task" would be wrong
         session, fc = self._long
-        if not self.non_blocking or session is not self._session or fc.id in self._cancelled:
+        gone = session is not self._session or fc.id in self._cancelled  # that call can't be answered any more
+        if not self.non_blocking or gone and key:
             return
-        self._explained.append((time.monotonic(), key))
+        if key:
+            self._explained.append((time.monotonic(), key))
         # A partial answer to the running call. A normal message would do too, but then the model never spoke
         # the task's final result (tested live).
         text = (f"(update from hallflame, not the user) {what}, in the language they've been speaking. "
                 "Don't call any tool and don't say it's finished.")
+        if gone:  # the connection was renewed during the task: ask as a message
+            self._ok_text = text
+            await self._announce(text)
+            return
         try:
             await session.send_tool_response(function_responses=[types.FunctionResponse(
                 id=fc.id, name=fc.name, response={"update": text}, will_continue=True,
@@ -358,8 +436,8 @@ class LiveVoice:
 
     # ------------------------------------------------------------------ audio in
 
-    def _mic_callback(self, indata, _frames, _time, _status) -> None:
-        # The voice state comes from playback, so it ticks even while muted (this stream keeps running).
+    def _tick_state(self) -> None:
+        # The voice state comes from playback, so it ticks even while muted (the stream keeps running).
         agent = getattr(self.assistant, "agent", None)
         task = bool(getattr(agent, "task_running", False))
         if self._was_task and not task:
@@ -373,6 +451,9 @@ class LiveVoice:
             self._set_voice_state("thinking")
         else:
             self._set_voice_state("listening")
+
+    def _mic_callback(self, indata, _frames, _time, _status) -> None:
+        self._tick_state()
         if self.muted or self._loop is None:
             self._on_level(0.0)
             return
@@ -598,8 +679,12 @@ class LiveVoice:
                 self._ran[fc.id] = (key, now, (result, utterance, said))
             response = types.FunctionResponse(id=fc.id, name=fc.name, response={"result": result})
             if long_running:
-                # success → SILENT (no "done!" chatter); failures and questions → speak when idle
-                quiet = self.settings.talk == "silent" and result.startswith("done")
+                # success → SILENT (no "done!" chatter); failures, questions and an answer you asked for → speak
+                # when idle
+                done = result.startswith("done")
+                if done and args.get("answer") is True:
+                    response.response["next"] = "The user asked for this: tell them the answer in one short sentence."
+                quiet = self.settings.talk == "silent" and done and args.get("answer") is not True
                 response.scheduling = (types.FunctionResponseScheduling.SILENT if quiet
                                        else types.FunctionResponseScheduling.WHEN_IDLE)
             try:

@@ -81,3 +81,12 @@ def com():
     make_dpi_aware()
     with auto.UIAutomationInitializerInThread():
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_real_focus(request, monkeypatch):
+    """Unit tests don't ask Windows what the user is typing into right now."""
+    if request.node.get_closest_marker("desktop") is None:
+        from hallflame.agent import core
+
+        monkeypatch.setattr(core, "_is_password", lambda _control: False)

@@ -182,7 +182,8 @@ def main() -> None:
     def decide(ok: bool) -> None:
         fut = pending.pop("approval", None)
         if fut and not fut.done():
-            drawings.companion_changed.emit("working" if ok else "idle", "")
+            goes_on = ok or agent.task_running and not agent.cancel.is_set()  # (a denied step doesn't end a task)
+            drawings.companion_changed.emit("working" if goes_on else "idle", "")
             loop.call_soon_threadsafe(fut.set_result, ok)
 
     from hallflame.executor import syscursor
@@ -191,6 +192,7 @@ def main() -> None:
     if settings.shard_cursor:
         syscursor.start_guard()
     drawings = DrawLayer(system_pointer() if settings.shard_cursor else None)
+    acting = threading.Event()  # an instant command is running
     app.aboutToQuit.connect(drawings.restore_pointer)
 
     def status(text: str) -> None:
@@ -203,10 +205,13 @@ def main() -> None:
 
     def on_agent_state(s: str) -> None:
         on_task_state(s, agent, watcher)
+        if s == "idle" and agent.cancel.is_set():
+            s = "stopped"  # by you or by a newer request: never a green "Done"
         overlay.state_changed.emit(s)
         drawings.glow_changed.emit(s == "working")  # edge glow while hallflame is in control
-        # your pointer as the shard: Working while driving, Done when the task lands
-        drawings.companion_changed.emit("working" if s == "working" else "idle", "")
+        # your pointer as the shard: Working while driving, Done when the task lands (unless an instant command
+        # just replaced that task: then it goes on)
+        drawings.companion_changed.emit("working" if acting.is_set() else s, "")
 
     agent = Agent(ask_approval, status, speed=settings.speed, draw=drawings.shapes_changed.emit,
                   on_state=on_agent_state,
@@ -214,7 +219,6 @@ def main() -> None:
     planner = Planner(agent, make_backend(settings))
     planner.recorder = Recorder(agent)
     assistant = Assistant(agent, planner, Store(settings.workflows_dir))
-    acting = threading.Event()
 
     def on_busy(on: bool, outcome: str) -> None:
         """An instant command ("open Chrome") starts or ends: show it like a task, on the pill and the pointer."""
@@ -236,12 +240,13 @@ def main() -> None:
         on_status=lambda t: overlay.status_changed.emit(t),
         on_bad_key=lambda: overlay.change_key_requested.emit(True),
         on_ack=lambda kind: overlay.ack_changed.emit(kind),            # outline sweep: "got it"
-        on_net=lambda state, detail: overlay.net_changed.emit(state, detail))  # network icon
+        on_net=lambda state, detail: overlay.net_changed.emit(state, detail),  # network icon
+        on_mic=lambda found: overlay.mic_found_changed.emit(found))
 
     def trouble(label: str, why: str) -> None:
         """A step of a task didn't work: the chip says what, the voice says why (an instant command's error goes
         straight back to the voice model, which explains it itself)."""
-        if agent.task_running:
+        if agent.task_running and not agent.cancel.is_set():  # (a stopped or replaced task has nothing to explain)
             drawings.companion_changed.emit("trouble", label)
             voice.explain(label, why)
 
@@ -262,6 +267,7 @@ def main() -> None:
 
     def stop() -> None:
         agent.stopped.set()
+        agent.cancel.set()  # a long text being typed ends now, not after the app is gone
         decide(False)
         app.quit()
 

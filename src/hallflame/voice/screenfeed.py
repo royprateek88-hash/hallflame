@@ -98,7 +98,7 @@ class ScreenFeed:
     def forget(self) -> None:
         """The model never received the last list (its call was cancelled): send it again, and refuse
         click_mark numbers until it has."""
-        self._last_digest, self.shown = "", None
+        self._last_digest, self.shown, self._unsent = "", None, None
         self._poke.set()
 
     def _hands_off(self) -> bool:
@@ -181,9 +181,11 @@ class ScreenFeed:
     async def _send_digest(self, session, snap, digest: str) -> None:
         from google.genai import types
 
+        from hallflame.perception import private
+
         self._unsent = None
-        if not self.sharing:
-            return
+        if not self.sharing or private.is_private(getattr(snap, "hwnd", None)) and snap.elements:
+            return  # (switched off, or put on the private list, while it waited)
         self._last_digest = digest
         self.shown = snap  # click_mark numbers refer to THIS list, not to later readings
         log.info("screen feed: sent the element list for \"%s\" (%d lines)", snap.window_title,

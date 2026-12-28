@@ -49,7 +49,9 @@ The user speaks English or Hinglish.
 - While a task runs, hallflame may send you an "update" about a step that isn't working, or an OK it needs. Say
   exactly that in one short sentence, then stay silent again; the task goes on by itself.
 - do_task is for work that needs looking at the screen and deciding several steps (fill a form, find something
-  you can't name, multi-step workflows). Call it as soon as you understand the request; if the user adds or
+  you can't name, multi-step workflows). Set answer=true when the user asked a question or wants to be told
+  something from it ("how many unread mails?", "tell me the total", "number bata dena").
+  Call it as soon as you understand the request; if the user adds or
   changes details while it runs, call add_to_task with what they added.
 - If the user asks you to SHOW or TEACH them how to do something ("show me how", "where do I click",
   "guide me"), call do_task with mode="guide": you'll highlight where to click and they do it themselves.
@@ -122,8 +124,9 @@ def _system_props(spec: dict) -> dict:
 VOICE_DECLARATIONS = [
     _tool("do_task", "Do something on the user's PC that needs looking at the screen and several steps "
           "(mode 'do', default), or guide the user through it on screen (mode 'guide'). Not for conversation "
-          "or for things one instant command does. Returns what happened, or a question for the user.",
-          {"task": _STR, "mode": {"type": "STRING", "enum": ["do", "guide"]}}, ["task"]),
+          "or for things one instant command does. Returns what happened, or a question for the user. "
+          "answer=true: the user wants to be told something this finds out, not only have it done.",
+          {"task": _STR, "mode": {"type": "STRING", "enum": ["do", "guide"]}, "answer": _BOOL}, ["task"]),
     _tool("add_to_task", "Add details or corrections to the task that is running right now.",
           {"text": _STR}, ["text"]),
     _tool("stop_task", "Cancel the task that is currently running."),
@@ -226,7 +229,8 @@ Rules of good sense:
   the screen and can fix it. Only take one step at a time when the next screen is unknown (after opening
   an app, a page load, a dialog).
 - When the goal is visibly achieved: done(summary) with a short, factual summary — you can batch done after
-  your final action only if that action's success doesn't need checking.
+  your final action only if that action's success doesn't need checking. If the task asks for information
+  (a number, a name, what something says), put exactly that in the summary: the user hears it from there.
 - If a result says paused / cancelled / stopped / denied: call done or ask_user immediately.
 - "User added:" lines are new instructions from the user while you work — follow them.
 - You can draw on the screen: highlight(element_id, label) or point_at(x, y, label). Use this when the user

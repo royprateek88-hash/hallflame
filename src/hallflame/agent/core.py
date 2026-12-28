@@ -26,9 +26,29 @@ HIGHLIGHT_SECONDS = 0.9  # how long a click target glows in "do" mode
 PAUSE_LIMIT = 30.0       # give up waiting for the user's mouse after this long (the planner then asks them)
 REUSE_SECONDS = 1.0      # a reading this fresh (and taken after the last action) is reused, not re-captured
 PROBE_BUDGET = 2.0       # seconds to spend looking for a named element in background windows
-LOOK_TOOLS = {"click", "click_at", "type_into", "type_text"}  # refused in apps on the user's private list
+# refused in apps on the user's private list (keys too, except the ones that only switch or close windows)
+LOOK_TOOLS = {"click", "click_at", "type_into", "type_text", "click_named", "type_named", "hotkey"}
+WINDOW_KEYS = {norm_keys(k) for k in ("alt+tab", "alt+shift+tab", "alt+esc", "alt+f4", "ctrl+w")}
 FRONT_TOOLS = {"click", "click_at", "type_into", "type_text", "hotkey", "scroll"}  # act on the front window
 NAV_TOOLS = {"open_app", "open_chrome", "open_url", "focus_window"}  # these swap the front window/page
+
+
+def _acts_in_app(name: str, args: dict) -> bool:
+    if name != "hotkey":
+        return name in LOOK_TOOLS
+    keys = norm_keys(args.get("keys", ""))
+    return keys not in WINDOW_KEYS and "win" not in keys.split("+")
+
+
+def _is_password(control) -> bool:
+    """Is this field (None = the focused one) a password box? Asked of Windows: names can be empty or in any language."""
+    import uiautomation as auto
+
+    try:
+        control = control or auto.GetFocusedControl()
+        return bool(control is not None and control.IsPassword)
+    except Exception:  # noqa: BLE001 - gone, or an app that doesn't answer
+        return False
 
 
 def _init_com() -> None:
@@ -257,7 +277,7 @@ class Agent:
         if self._user_moved and self._work_window and _needs_front(name, args) and _front_window() != self._work_window:
             log.info("%s %s not done: the user switched windows during the pause", name, args)
             return "error: the user switched to another window meanwhile. Nothing was done; look again."
-        if name in LOOK_TOOLS and private.is_private(_front_window()):
+        if _acts_in_app(name, args) and private.is_private(_front_window()):
             log.info("%s not done: a private app is in front", name)
             return private.REFUSED
         if self.mode == "guide" and name not in GUIDE_TOOLS:
@@ -292,6 +312,8 @@ class Agent:
         window = snap.window_title if snap else ""
         if name == "type_text" and snap is not None and _front_window() != snap.hwnd:
             window = _front_title() or window  # keys go to the window in front: judge (and name) that one
+        if name in ("type_text", "type_into") and await self._run(_is_password, getattr(el, "control", None)):
+            target_name = "Password" if "password" not in target_name.lower() else target_name
         reason = needs_approval(name, args, target_name, window)
         if reason:
             if target_rect:

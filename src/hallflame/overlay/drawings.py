@@ -38,6 +38,7 @@ TRAIL_SECONDS = 0.30   # how much flight history the comet tail shows
 WORD_SECONDS = 1.2     # an action's word ("Clicking") gives way to "Working" after this
 USER_MOVED_PX = 6      # the pointer this far from where hallflame left it: you moved it
 FAST_MS, WATCH_MS, SLOW_MS = 16, 40, 120  # timer: moving / watching for your hand / nothing but a still glow
+RETRY_MS = 500                            # until your own pointer is back, should Windows refuse once
 GLOW_FADE = 0.35
 # first word of the agent's status line -> what the chip says (never more: no running commentary)
 ACTION_WORDS = {"clicking": "Clicking", "typing": "Typing", "scrolling": "Scrolling", "opening": "Opening",
@@ -83,6 +84,7 @@ class DrawLayer(QWidget):
         self._system = pointer
         self._anchor = (0.0, 0.0)     # where the pointer was when hallflame last had it
         self._yours = False           # you moved the mouse since: your own pointer shows
+        self._stuck = False           # Windows didn't take the last pointer change: try again soon
         self._drawn = None            # what the last repaint showed (nothing new = no repaint)
         self._comp_rect = QRectF()    # area the chip and tail last painted (repaint only that)
         self._excluded = False        # kept out of screen capture yet?
@@ -177,13 +179,14 @@ class DrawLayer(QWidget):
     def _sync_pointer(self, now: float) -> None:
         """The mouse pointer is the shard while hallflame works (and for the outcome), unless you moved it."""
         if self._system is not None:
-            self._system.show(self._comp_state if self._companion_visible(now) and not self._yours else None)
+            self._stuck = self._system.show(
+                self._comp_state if self._companion_visible(now) and not self._yours else None) is False
 
     def restore_pointer(self) -> None:
         """hallflame is quitting: the user's own pointer, for good."""
         if self._system is not None:
             self._system.show(None)
-            self._system = None
+            self._system, self._stuck = None, False
 
     def _track(self, now: float) -> None:
         """The chip stays by the real pointer, whoever moves it. If that's you, you get your own pointer back."""
@@ -235,12 +238,17 @@ class DrawLayer(QWidget):
             self._comp_since = now
             if self._comp_state == "idle":
                 self._comp_history = []
-            self._yours = False
-            self._anchor = self._pointer() or self._anchor
+            if not (was_working or self._comp_state == "approval"):
+                self._take_pointer()  # it starts now. Later changes (Done, an error) leave a pointer you took alone
         self._comp_state, self._comp_label = state, label
         self._label_until = now + WORD_SECONDS if state == "working" and label else math.inf
         self._track(now)
         self._refresh()
+
+    def _take_pointer(self) -> None:
+        """hallflame drives from here: the shard, until you move the mouse."""
+        self._yours = False
+        self._anchor = self._pointer() or self._anchor
 
     def _on_status(self, text: str) -> None:
         # matched at the start only: 'Clicking "Failed downloads"' is progress, not a failure
@@ -253,6 +261,7 @@ class DrawLayer(QWidget):
             if low.startswith("your turn"):
                 self._set_companion("approval", "Your turn")
             elif not low.startswith("waiting for approval") and (word := ACTION_WORDS.get(low.split(" ")[0])):
+                self._take_pointer()  # a new action, also one that doesn't move the mouse
                 self._set_companion("working", word)
 
     def _companion_visible(self, now: float) -> bool:
@@ -278,7 +287,7 @@ class DrawLayer(QWidget):
             self._timer.start(self._interval(now))
             self.update()  # state changes are rare: one full repaint is fine
         else:
-            self._timer.stop()
+            self._timer.start(RETRY_MS) if self._stuck else self._timer.stop()
             self._comp_rect = QRectF()
 
     def _companion_area(self) -> QRectF:
@@ -292,6 +301,9 @@ class DrawLayer(QWidget):
 
     def _tick(self) -> None:
         now = time.monotonic()
+        if self._stuck and not self.isVisible():
+            self._refresh()  # nothing to draw any more, but your own pointer isn't back yet
+            return
         alive = [s for s in self._shapes if not s.expires or s.expires > now]
         self._comp_history = [h for h in self._comp_history if now - h[2] <= TRAIL_SECONDS]
         if now >= self._label_until:

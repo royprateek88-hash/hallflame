@@ -33,7 +33,7 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
   - Muting the mic pauses the live screen feed too. The eye button on the pill turns the feed off on its own; hallflame then looks only while doing a task you gave it.
   - Apps on the *never looks at* list are never read, captured, clicked or typed in. Password managers are on it from the start; add any app from the right-click menu.
 - ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass pill at the top of the screen: a flame, a small moving sign and one word. It's visible to you but left out of screenshots, screen recordings and screen sharing. Sentences appear only for approvals, questions and errors.
-- 🗣️ **Tells you what went wrong.** If a click doesn't work, a field won't take text or it needs your OK, the word beside the pointer says so and hallflame explains the reason in one short spoken sentence, while it keeps trying. Problems it solves right away stay quiet.
+- 🗣️ **Tells you what went wrong.** If a click doesn't work, a field won't take text or it needs your OK, the word beside the pointer says so and hallflame explains the reason in one short spoken sentence, while it keeps trying. Problems it solves right away stay quiet, and so does success, unless you asked for an answer ("send it and tell me the reference number").
 
 <p align="center">
   <img src="assets/states.png" alt="The pill in every state (Listening, Hearing you, Thinking, Working, Speaking, Mic off, Screen off, Offline) and the mouse pointer as hallflame's shard (Clicking, Typing, Opening, Your OK?, Done, Didn't work, Stopped)" width="100%">
@@ -42,8 +42,6 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
 ## Try it
 
 **Download:** grab `hallflame-windows.zip` from the [latest release](https://github.com/royprateek88-hash/hallflame/releases/latest), unzip it anywhere and run `hallflame.exe`. On first start it asks for a free [Gemini API key](https://aistudio.google.com/apikey) (the voice runs on Gemini Live). For the task brain you can keep Gemini or pick another provider (Groq, NVIDIA, OpenRouter, OpenAI, Anthropic Claude, local Ollama, or any OpenAI-compatible API) and paste its key. Change keys and model later with right-click → **API keys and model…**.
-
-> The new pill, the shard pointer, spoken explanations and the screen-privacy controls are newer than the v0.2.0 download: run from source to get them until the next release.
 
 > Windows SmartScreen may warn because the app isn't code-signed: click *More info → Run anyway*.
 
@@ -132,7 +130,7 @@ Put these in `.env` (from source) or `%APPDATA%\hallflame\.env` (the app). The f
 | `HALLFLAME_PLANNER_MODEL` | `gemini-3.5-flash-lite` | Backup models are set in `HALLFLAME_PLANNER_FALLBACKS` |
 | `HALLFLAME_SPEED` | `fast` | `careful` takes a screenshot and checks after every step |
 | `HALLFLAME_START_MUTED` | `off` | Start with the mic off |
-| `HALLFLAME_SHARD_CURSOR` | `on` | Turn your mouse pointer into the shard while hallflame drives (`off`: always your own pointer) |
+| `HALLFLAME_SHARD_CURSOR` | `on` | Turn your mouse pointer into the shard while hallflame drives (`off`: always your own pointer). If you ever end every hallflame process by force and the shard stays, start hallflame once: it puts your pointer back |
 
 Optional backup keys: `NVIDIA_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`.
 

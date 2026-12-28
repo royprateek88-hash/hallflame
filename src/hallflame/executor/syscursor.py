@@ -4,7 +4,8 @@ This is the real pointer, not a drawing on top of it: there's only one cursor, a
 Windows changes it for every program at once, so putting it back must never be missed:
 - show(None) when hallflame is done, when you take the mouse, and when hallflame quits;
 - a tiny guard process that waits for hallflame to end, however it ends, and restores the pointer;
-- a marker file while the shard is on, so the next start restores it if even the guard was killed.
+- a marker file while the shard is on (with the owner's process id, so a second hallflame leaves a working one
+  alone), so the next start restores it if even the guard was killed.
 Restoring re-reads your own pointer scheme and size from the Windows settings.
 
 No Qt here: the guard starts fast and stays small.
@@ -27,6 +28,9 @@ GUARD_FLAG = "--cursor-guard"
 ROLES = (32512, 32513, 32514, 32649, 32650)
 SPI_SETCURSORS = 0x0057
 SYNCHRONIZE = 0x00100000
+PROCESS_QUERY_LIMITED = 0x1000
+WAIT_TIMEOUT = 0x102
+MAX_FAILS = 3  # then the shard is left off for this run
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)  # private handles: prototypes don't leak elsewhere
 _gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -60,6 +64,8 @@ _user32.SystemParametersInfoW.argtypes = (wintypes.UINT, wintypes.UINT, ctypes.c
 _kernel32.OpenProcess.restype = wintypes.HANDLE
 _kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 _kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+_kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+_kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(wintypes.FILETIME),) * 4)
 
 
 def marker() -> Path:
@@ -68,10 +74,35 @@ def marker() -> Path:
     return app_dir() / "pointer-changed"
 
 
+def _started(pid: int) -> int | None:
+    """When this process started, or None if it isn't running (ids are reused, so the time tells them apart)."""
+    handle = _kernel32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED, False, pid)
+    if not handle:
+        return None
+    try:
+        if _kernel32.WaitForSingleObject(handle, 0) != WAIT_TIMEOUT:
+            return None
+        made, *rest = (wintypes.FILETIME() for _ in range(4))
+        if not _kernel32.GetProcessTimes(handle, ctypes.byref(made), *(ctypes.byref(r) for r in rest)):
+            return None
+        return made.dwHighDateTime << 32 | made.dwLowDateTime
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def _in_use(mark: Path) -> bool:
+    """The hallflame that put the shard on is still running."""
+    try:
+        pid, started = (int(x) for x in mark.read_text().split()[:2])
+    except (OSError, ValueError):
+        return False
+    return _started(pid) == started
+
+
 def restore(only_if_left: bool = False) -> bool:
-    """Give the user their own pointer back. only_if_left: only when hallflame left the shard on."""
+    """Give the user their own pointer back. only_if_left: only when a hallflame that's gone left the shard on."""
     mark = marker()
-    if only_if_left and not mark.exists():
+    if only_if_left and (not mark.exists() or _in_use(mark)):
         return False
     ok = bool(_user32.SystemParametersInfoW(SPI_SETCURSORS, 0, None, 0))
     if ok:
@@ -119,26 +150,31 @@ class SystemPointer:
     def __init__(self, draw):
         self._draw = draw
         self._images: dict[str, tuple[bytes, int, tuple[int, int]]] = {}
-        self._broken = False
+        self._fails = 0
+        self._changed = False  # Windows' pointer isn't the user's own: only a restore that worked clears this
         self.state: str | None = None  # what the pointer shows now (None = the user's own)
 
-    def show(self, state: str | None) -> None:
-        if state == self.state:
-            return
+    def show(self, state: str | None) -> bool:
+        """False = the user's own pointer couldn't be put back: call again."""
+        if state is not None and self._fails >= MAX_FAILS:
+            state = None
         if state is None:
-            if restore():  # (else the state stays, so the next call tries again)
-                self.state = None
-            return
-        if self._broken:
-            return
+            if self._changed:
+                self._changed = not restore()
+                if not self._changed:
+                    self.state = None
+            return not self._changed
+        if state == self.state:
+            return True
         try:
             if state not in self._images:
                 self._images[state] = self._draw(state)
             mark = marker()
             if not mark.exists():
                 mark.parent.mkdir(parents=True, exist_ok=True)
-                mark.write_text("hallflame changed the mouse pointer and puts it back when it's done.\n")
-            self.state = state
+                mark.write_text(f"{os.getpid()} {_started(os.getpid())}\n"
+                                "hallflame changed the mouse pointer and puts it back when it's done.\n")
+            self.state, self._changed = state, True
             for role in ROLES:
                 handle = _make(*self._images[state])
                 if not handle:
@@ -149,9 +185,9 @@ class SystemPointer:
                     raise err
         except Exception as exc:  # noqa: BLE001 - never worth stopping a task: keep the normal pointer
             log.warning("can't change the mouse pointer (%s); keeping the normal one", exc)
-            self._broken = True
-            restore()
-            self.state = None
+            self._fails += 1
+            self._changed, self.state = not restore(), None
+        return not self._changed or self.state is not None
 
 
 def start_guard() -> subprocess.Popen | None:

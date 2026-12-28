@@ -16,11 +16,12 @@ HEAR_CHUNKS = 2       # ...for this many 100 ms readings in a row (a click or a 
 WORD_REST = 4.0       # s until the word "Listening" folds away
 
 WORDS = {"listening": "Listening", "hearing": "Hearing you", "thinking": "Thinking", "working": "Working",
-         "speaking": "Speaking", "approval": "Your OK?", "paused": "Paused", "muted": "Mic off",
+         "speaking": "Speaking", "approval": "Your OK?", "paused": "Paused", "muted": "Mic off", "nomic": "No mic",
          "connecting": "Connecting", "offline": "Offline", "done": "Done", "stopped": "Stopped", "error": "Error"}
 TIPS = {"listening": "Mic is on: just talk", "hearing": "I can hear you", "thinking": "Got it, working out what to do",
         "working": "hallflame is doing it (Esc twice stops)", "speaking": "hallflame is talking (Esc stops it)",
         "approval": "Waiting for your Allow or Deny", "paused": "You have the mouse; I go on when you let go",
+        "nomic": "No microphone found: plug one in, or click the keyboard button and type",
         "muted": "Mic is off: I can't hear you (Ctrl+Alt+Space)", "connecting": "Connecting to Gemini: not listening yet",
         "offline": "No connection: I can't hear you", "done": "Done", "stopped": "Stopped", "error": "That didn't work"}
 
@@ -28,6 +29,7 @@ TIPS = {"listening": "Mic is on: just talk", "hearing": "I can hear you", "think
 class Presence:
     def __init__(self):
         self.muted = False
+        self.no_mic = False        # Windows has no microphone to listen with
         self.net = "good"          # good | slow | connecting | offline
         self.voice = "listening"   # listening | thinking | speaking (from the voice session)
         self.task = False          # a multi-step task runs
@@ -73,6 +75,8 @@ class Presence:
             return self.net
         if self.voice in ("speaking", "thinking"):
             return self.voice
+        if self.no_mic:
+            return "nomic"
         if self.muted:
             return "muted"
         return "hearing" if now < self._heard_until else "listening"
