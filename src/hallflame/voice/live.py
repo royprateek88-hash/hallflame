@@ -48,6 +48,8 @@ AUDIO_LOOK = 2.0         # s between looks whether a missing microphone / speake
 AUDIO_RETRY = 30.0       # s until a missing microphone is tried again though no new device showed up
 REPEAT_WINDOW = 2.5      # s: re-issuing a call the server cancelled after it ran gets "already done"
 TURN_MAX = 30.0          # s: a model turn with no end in sight stops blocking the screen feed
+NOT_COMMANDS = {"learn_skill", "get_skill", "forget_skill", "remember", "recall", "forget_memory", "research",
+                "set_reminder", "answer_reminder", "cancel_reminder"}
 INLINE_TOOLS = {"stop_task", "add_to_task"}  # only set flags: never queue them behind a running command
 
 
@@ -145,6 +147,7 @@ class LiveVoice:
         self._starting_long = False  # a do_task / run_workflow is being started right now
         self._running_utterance = 0  # the utterance the running instant command belongs to
         self._pending_updates: list[tuple[float, str]] = []    # results to tell the next session
+        self._no_command: deque[str] = deque(maxlen=6)  # what was taught, remembered or looked up
         self._said: deque[tuple[float, str]] = deque(maxlen=3)  # the user's last few utterances
         self._was_task = False
         self._mic_q: asyncio.Queue[tuple[float, bytes]] | None = None
@@ -616,6 +619,8 @@ class LiveVoice:
                 # Without a transcript for this turn yet, user_words are your PREVIOUS words: don't use them.
                 heard, recent = self.assistant.user_words if self._has_words else "", self._recent_words()
                 self._call_since_words = True
+                if fc.name in NOT_COMMANDS and (words := self._last_words()):
+                    self._no_command.append(words)
                 if not self._has_words and not self._unworded:
                     self._utterance += 1  # something you said caused this; its transcript is still to come
                     self._unworded = True
@@ -673,7 +678,10 @@ class LiveVoice:
     def _recent_words(self, max_age: float = 90.0) -> str:
         """The user's last few utterances (a request can span turns), one per line, oldest first."""
         now = time.monotonic()
-        parts = [t for at, t in self._said if now - at < max_age]
+        # "when I say invoice, save it and close Excel" was teaching: it allows nothing in the commands after it
+        taught = getattr(self, "_no_command", ())
+        parts = [t for at, t in self._said if now - at < max_age
+                 and not any(t.startswith(x) or x.startswith(t) for x in taught)]
         if self._heard.strip():
             parts.append(self._heard.strip())
         return "\n".join(parts)
@@ -724,9 +732,11 @@ class LiveVoice:
                 # success → SILENT (no "done!" chatter); failures, questions and an answer you asked for → speak
                 # when idle
                 done = result.startswith("done")
-                if done and (args.get("answer") is True or fc.name == "research"):
-                    response.response["next"] = "The user asked for this: tell them the answer in one short sentence."
-                quiet = self.settings.talk == "silent" and done and args.get("answer") is not True
+                asked = args.get("answer") is True or fc.name == "research"
+                if done and asked:
+                    response.response["next"] = "The user asked for this: tell them the answer in one short sentence" + (
+                        ", with the source's name and how current it is." if fc.name == "research" else ".")
+                quiet = self.settings.talk == "silent" and done and not asked
                 response.scheduling = (types.FunctionResponseScheduling.SILENT if quiet
                                        else types.FunctionResponseScheduling.WHEN_IDLE)
             try:

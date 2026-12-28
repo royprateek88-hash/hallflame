@@ -7,6 +7,7 @@ What it cites is checked in code: a source must be a page it really read, and th
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -14,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import parse_qs, quote_plus, urlsplit
 
+from hallflame import logsafe
 from hallflame.agent.tools import _act, _tool
 from hallflame.perception import private
 from hallflame.perception.page import Page
@@ -22,7 +24,8 @@ log = logging.getLogger(__name__)
 
 ENGINES = ("https://www.google.com/search?q=", "https://duckduckgo.com/?q=")
 LIMITS = {"quick": (6, 40.0, 1), "deep": (14, 95.0, 2)}  # steps, seconds, different sites needed
-PAGE_CHARS = {"quick": 6000, "deep": 7000}
+PAGE_CHARS = {"quick": 6000, "deep": 7000, "small": 2500}
+BUSY_WAIT = 4.0
 OLD_PAGE_CHARS = 2500  # of pages read earlier, once there are several
 _BLOCKED = re.compile(r"/sorry/|consent\.google|unusual traffic|are you a robot|verify you are human", re.I)
 _LOGIN = re.compile(r"accounts\.google|/(log|sign)[-_]?in\b|/signup|/register|/checkout|/cart\b|/logout", re.I)
@@ -31,7 +34,8 @@ PROMPT = """You find current facts on the web for the user, in their browser, an
 
 You get the QUESTION, the time now, and the text of the pages read so far ([P1], [P2]...), each with numbered links.
 Reply with exactly one tool call:
-- search(query): a web search. Short keywords; add the place, year or product when it matters.
+- search(query): a web search. Short keywords, with the place or product. For something
+  live ("today", "now", rates, weather, hours) put no date in it: the results page then shows the live value.
 - open_link(link): open and read a listed link, e.g. "P1.4". Prefer official and first-hand pages.
 - done(answer, sources): the answer, and the pages it comes from, e.g. ["P2","P3"].
 
@@ -158,7 +162,7 @@ class Research:
     async def _run(self, question: str, depth: str) -> str:
         agent = self.agent
         steps, seconds, sites = LIMITS[depth]
-        started, reads, notes, objections = time.monotonic(), [], [], 0
+        started, reads, notes, objections, busy = time.monotonic(), [], [], 0, False
         searched: set[str] = set()
         for step in range(1, steps + 2):
             if (b := agent.blocked()):
@@ -168,7 +172,18 @@ class Research:
             late = step > steps or time.monotonic() - started > seconds
             agent.status(f"Researching (step {step})")
             t0 = time.monotonic()
-            reply = await self.backend.next_actions([_turn(question, depth, sites, reads, notes, late)])
+            try:
+                reply = await self.backend.next_actions([_turn(question, depth, sites, reads, notes, late)])
+            except Exception as exc:  # noqa: BLE001 - every provider busy: once more, with less to read
+                log.warning("research: the model didn't answer (%s)", logsafe.error(exc))
+                if busy or agent.blocked():
+                    return agent.blocked() or "failed: the AI model is busy right now; the pages are open in the browser"
+                busy = True
+                await asyncio.sleep(BUSY_WAIT)
+                try:
+                    reply = await self.backend.next_actions([_turn(question, "small", sites, reads, notes, late)])
+                except Exception:  # noqa: BLE001
+                    return "failed: the AI model is busy right now; the pages are open in the browser"
             if (b := agent.blocked()):
                 return b
             call = reply.tool_calls[0] if reply.tool_calls else None
@@ -181,6 +196,8 @@ class Research:
                     objections += 1
                     notes.append(problem)
                     self.last = None
+                    if sites > 1:  # don't wait for the model to pick: open results of sites it hasn't read
+                        await self._open_more(sites, reads, notes)
                     continue
                 if self.last is not None:
                     log.info("research done: %d sources", len(self.last.sources))
@@ -233,12 +250,25 @@ class Research:
         reads.append(Read(page, usable_links(page, False)))
         return f"Opened {link}: [P{len(reads)}]."
 
+    async def _open_more(self, sites: int, reads: list[Read], notes: list[str]) -> None:
+        tried = 0
+        for i, r in enumerate(list(reads), 1):
+            for n, (name, url) in enumerate(r.links if r.search else [], 1):
+                have = {_base(x.site) for x in reads if not x.search}
+                if len(have) >= sites or tried >= 3 or self.agent.blocked():
+                    return
+                if _base(expected_site(name, url)) not in have:
+                    tried += 1
+                    notes.append(await self._open(f"P{i}.{n}", reads))
+
     async def _load(self, url: str, host: str) -> tuple[Page | None, str]:
         """Open an address in the user's browser and read it. Never another page they switched to."""
         result = await self.agent.call("open_url", {"url": url})
         if result.startswith(("error", "denied", "blocked", "cancelled", "stopped", "paused")):
             return None, result.split(":", 1)[-1].strip()[:120]
+        t0 = time.monotonic()
         page = await self.reader(host)
+        log.info("research page: %s after %.1fs", "read" if isinstance(page, Page) else page or "nothing readable", time.monotonic() - t0)
         if isinstance(page, str):
             return None, page
         if page is None:
@@ -310,7 +340,7 @@ def _turn(question, depth, sites, reads: list[Read], notes: list[str], late: boo
     if sites > 1:
         parts.append(f"This is research: compare at least {sites} different sites that you open, and cite them.")
     for i, r in enumerate(reads, 1):
-        limit = PAGE_CHARS[depth] if i > len(reads) - 2 else OLD_PAGE_CHARS
+        limit = PAGE_CHARS[depth] if i > len(reads) - 2 else min(OLD_PAGE_CHARS, PAGE_CHARS[depth])
         links = "\n".join(f"P{i}.{n} {name} ({expected_site(name, url)})" for n, (name, url) in enumerate(r.links, 1))
         parts.append(f"=== [P{i}] {'Search results' if r.search else r.site}: {r.page.title}\n{r.page.text[:limit]}\n"
                      f"--- links of P{i}\n{links or '(none)'}\n=== end of [P{i}]")

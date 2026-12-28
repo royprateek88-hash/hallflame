@@ -24,14 +24,16 @@ def _setup_logging() -> None:
     log_dir = app_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     try:
-        logsafe.clean_old(log_dir)
-    except OSError as exc:  # e.g. another hallflame holds the file: tried again at the next start
-        print(f"old logs not cleaned: {type(exc).__name__}", file=sys.stderr) if sys.stderr else None
+        cleaned = logsafe.clean_old(log_dir)
+    except OSError:
+        cleaned = False
     handlers.append(RotatingFileHandler(log_dir / "hallflame.log", maxBytes=2_000_000, backupCount=3,
                                         encoding="utf-8"))
     for h in handlers:
         h.setFormatter(logsafe.SafeFormatter("%(asctime)s %(name)s: %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=handlers)
+    if not cleaned:
+        logging.warning("older logs are in use and still hold what was said; cleaned at the next start")
     for noisy in ("httpx", "google_genai", "google_genai.models", "comtypes", "websockets"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     _capture_crashes(log_dir)

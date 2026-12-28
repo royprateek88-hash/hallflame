@@ -47,6 +47,20 @@ def matching(process: str, title: str) -> str | None:
     return None
 
 
+_ALSO = {"olk": "outlook", "winword": "word", "ms-teams": "teams", "msteams": "teams"}
+
+
+def named_in(text: str) -> bool:
+    """Is one of the private apps mentioned? The list may hold a program's file name (ms-teams.exe, whatsapp.root.exe)."""
+    text = text.lower()
+    for name in _names:
+        stem = name.lower().removesuffix(".exe")
+        for n in {stem, _ALSO.get(stem, stem), *(w for w in re.split(r"[\W_]+", stem) if len(w) > 3 and w not in ("root", "desktop", "client"))}:
+            if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text):
+                return True
+    return False
+
+
 def is_private(hwnd: int | None) -> bool:
     if not hwnd or not _names:
         return False

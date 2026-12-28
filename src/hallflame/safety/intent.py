@@ -57,6 +57,10 @@ NO_CLOSE = re.compile(
     rf"\b{_NEG}\s+(clos(e|ing)|quit|exit|shut)\b"
     rf"|{_forbids(rf'(bandh?|close|quit|{_BAND_HI})')}",
     re.I)
+# "leave Word open", "keep it unsaved", "khula rehne do": today's words against a taught "save it and close Word"
+LEAVE_IT = re.compile(rf"\b(leave|keep)\b[^.\n]{{0,40}}\b(open|unsaved|running|as (it )?is)\b|\bunsaved\b"
+                      rf"|\bskip\s+(the\s+)?sav(e|ing)\b|\bkhul[aie]\b|{_START}खुल[ाीे]{_END}"
+                      rf"|\b(no|without)\s+(sav(e|ing)|clos(e|ing))\b", re.I)
 # the command, not a description ("the minimized one", "minimize wala")
 WANTS_MINIMIZE = re.compile(rf"(\bminimi[sz]e|मिनिमाइज){_END}(?!\s+(wal|वाल))|\bhide\b", re.I)
 # "close this tab", "yeh tab band karo" — but not "close Notepad and open a new tab"

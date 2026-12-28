@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from hallflame.agent import frontmatter
+from hallflame.agent.exact import QUOTED
 
 log = logging.getLogger(__name__)
 
@@ -20,6 +21,8 @@ HINTS = "## What was done last time"
 MAX_STEPS_TEXT = 3000
 LISTED = 40  # skills named in the voice prompt
 _RESERVED = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)", re.I)  # not allowed as file names on Windows
+_FILLER = set("a an the my me please do make run start now ok hey for it karo kar kr do dena dona de na bhai yaar ka ki ke ko "
+              "wala wali kaam banao bana please task thing skill".split())
 _GENERIC = {"skill", "the", "my", "a", "an", "task", "routine", "wala", "wali", "ka", "ki", "ke"}
 
 
@@ -29,10 +32,13 @@ class Skill:
     when: tuple[str, ...] = ()  # what the user says for it
     steps: str = ""
     hints: str = ""
+    trusted: bool = True  # its "save" and "close" were said by the user (False: they came from somewhere else)
+    grants: bool = True   # this time: may its steps save and close? (not stored; see SkillStore.pick)
 
     def to_text(self) -> str:
-        when = "".join(f"  - {w}\n" for w in self.when)
-        return (f"---\nname: {self.name}\n" + (f"when:\n{when}" if when else "") + f"---\n{self.steps.strip()}\n"
+        when = "".join(f"  - {frontmatter.quote(w)}\n" for w in self.when)
+        return (f"---\nname: {frontmatter.quote(self.name)}\n" + (f"when:\n{when}" if when else "")
+                + ("" if self.trusted else "may_save_or_close: no\n") + f"---\n{self.steps.strip()}\n"
                 + (f"\n{HINTS}\n{self.hints.strip()}\n" if self.hints.strip() else ""))
 
     @classmethod
@@ -41,7 +47,7 @@ class Skill:
         when = fields.get("when") or ()
         steps, _, hints = body.partition(HINTS)
         return cls(str(fields.get("name") or fallback), tuple([when] if isinstance(when, str) else map(str, when)),
-                   steps.strip(), hints.strip())
+                   steps.strip(), hints.strip(), str(fields.get("may_save_or_close", "")).lower() not in ("no", "false"))
 
     def for_planner(self) -> str:
         text = (f"HOW THE USER WANTS THIS DONE (skill \"{self.name}\", taught by them). Follow it, adapted to what's on "
@@ -94,7 +100,7 @@ class SkillStore:
         found = self._find(name)
         return found[1] if found else None
 
-    def save(self, name: str, when: list[str], steps: str, hints: str = "") -> tuple[Skill, bool]:
+    def save(self, name: str, when: list[str], steps: str, hints: str = "", trusted: bool = True) -> tuple[Skill, bool]:
         """(skill, True if it changed one that was there). A correction never makes a second file."""
         name = frontmatter.one_line(name, 60)
         when = list(dict.fromkeys(w for w in (frontmatter.one_line(x, 80).lower() for x in when) if w))
@@ -105,7 +111,7 @@ class SkillStore:
             name = was.name
             when = list(dict.fromkeys([*was.when, *when]))
             hints = hints or was.hints
-        skill = Skill(name, tuple(when[:12]), steps.strip()[:MAX_STEPS_TEXT], hints)
+        skill = Skill(name, tuple(when[:12]), steps.strip()[:MAX_STEPS_TEXT], hints, trusted)
         self.folder.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(skill.to_text(), encoding="utf-8")
@@ -127,6 +133,19 @@ class SkillStore:
                     best = (len(phrase), s)
         return best[1] if best else None
 
+    def pick(self, named: str, request: str) -> Skill | None:
+        """The skill for a task, and whether its steps may save and close: only if the voice model named it, or the
+        request is hardly more than its trigger. A trigger that merely occurs in a longer request is a hint."""
+        if named and (s := self.get(named)):
+            return replace(s, grants=s.trusted)
+        request = QUOTED.sub(" ", request)  # what's to be typed is not a request
+        s = self.match(request)
+        if s is None:
+            return None
+        words = [w for w in re.findall(r"[\w\u0900-\u097f]+", request.lower()) if w not in _FILLER]
+        trigger = max((set(p.lower().split()) for p in (*s.when, s.name) if _has_phrase(p, request)), key=len)
+        return replace(s, grants=s.trusted and sum(w in trigger for w in words) > 0.5 * len(words))
+
     def voice_text(self) -> str:
         skills = self.all()
         if not skills:
@@ -137,10 +156,17 @@ class SkillStore:
 
 
 def hints_from(workflow) -> str:
-    """A recorded task in words. Typed text is left out: it belongs to that one time, and may be private."""
+    """A recorded task in words. Typed text (also key by key) is left out: it belongs to that one time, and may be
+    private. Names come from the screen, so they are kept short and on one line."""
+    if workflow.private:
+        return ""
     out = []
     for step in workflow.steps[:25]:
         args = {k: v for k, v in step.args.items() if k not in ("text", "why", "said") and v not in ("", None, False)}
-        target = f' "{step.element["name"]}"' if step.element and step.element.get("name") else ""
+        if step.tool == "hotkey" and len(str(args.get("keys", ""))) == 1:
+            continue
+        args = {k: frontmatter.one_line(v, 80) if isinstance(v, str) else v for k, v in args.items()}
+        label = frontmatter.one_line(step.element.get("name") or "", 40).replace('"', "'") if step.element else ""
+        target = f' "{label}"' if label else ""
         out.append(f"- {step.tool}{target}" + (" " + ", ".join(f"{k}={v}" for k, v in args.items()) if args else ""))
     return "\n".join(out)

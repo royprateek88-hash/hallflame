@@ -1,8 +1,8 @@
 """What may go into the log files: which action ran, how it ended and how long it took. Not what you said or typed,
 what was on the screen, or which pages, files and windows were involved.
 
-HALLFLAME_LOG_DETAILS=on writes everything, to look into a problem. Even then passwords are masked where hallflame
-knows them (text typed into a password field).
+HALLFLAME_LOG_DETAILS=on also writes requests, names, addresses and results, to look into a problem. Text to be typed
+stays out even then, and so does what you said along with it.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def text(value: object, limit: int = 160) -> str:
 
 def args(values: dict) -> str:
     if details():
-        return str(values)
+        return str({k: f"<{len(str(v))} chars>" if k in ("text", "said") else v for k, v in values.items()})
     out = []
     for k, v in values.items():
         safe = (isinstance(v, (bool, int, float)) or v is None or k in _SAFE and _SHORT.fullmatch(str(v))
@@ -97,16 +97,32 @@ _ENTRY = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} ([\w.]+): ")
 _CLEANED = "private-v1"
 
 
-def clean_old(log_dir: Path) -> None:
+def clean_old(log_dir: Path) -> bool:
     """Once: logs written before this existed hold what was said and typed. Keep their times, drop the contents."""
     marker = log_dir / _CLEANED
     if marker.exists() or not log_dir.is_dir():
-        return
+        return True
+    all_done = True
     for path in log_dir.glob("hallflame.log*"):
-        tmp = path.with_name(path.name + "-tmp")
+        try:
+            _clean(path)
+        except OSError:  # an older hallflame still has it open: the others are cleaned, this one at the next start
+            all_done = False
+    if all_done:
+        marker.write_text("older log entries were cleaned of what was said and typed\n", encoding="utf-8")
+    return all_done
+
+
+def _clean(path: Path) -> None:
+    if path.name.endswith("-tmp"):
+        path.unlink()
+        return
+    tmp = path.with_name(path.name + "-tmp")
+    try:
         with path.open(encoding="utf-8", errors="replace") as src, tmp.open("w", encoding="utf-8") as out:
             for line in src:
                 if (m := _ENTRY.match(line)):  # (other lines are the rest of a multi-line text: dropped)
                     out.write(f"{m.group(0)}(older entry, contents removed)\n")
         tmp.replace(path)
-    marker.write_text("older log entries were cleaned of what was said and typed\n", encoding="utf-8")
+    finally:
+        tmp.unlink(missing_ok=True)

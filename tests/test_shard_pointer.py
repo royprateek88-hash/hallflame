@@ -233,13 +233,15 @@ def test_a_needed_ok_is_asked_for_out_loud(voice):
 @pytest.mark.parametrize("args,result,spoken", [
     ({"task": "send it"}, "done: sent", False),  # you can see that it happened
     ({"task": "send it, tell me the number", "answer": True}, "done: sent, number 4471", True),
+    ({"question": "usd to inr"}, "done: 93.52", True),
     ({"task": "send it"}, "failed: no such button", True)])
 def test_a_finished_task_is_only_spoken_when_you_asked_for_the_answer(voice, args, result, spoken):
     from google.genai import types
 
     voice.call.args = args
+    voice.call.name = "research" if "question" in args else "do_task"
     asyncio.run(voice._replier(voice._session, voice.call)(result))
     sent = voice._session.sent[0]
     want = types.FunctionResponseScheduling.WHEN_IDLE if spoken else types.FunctionResponseScheduling.SILENT
     assert sent.scheduling == want and sent.response["result"] == result
-    assert ("next" in sent.response) == (args.get("answer") is True)
+    assert ("next" in sent.response) == ("answer" in args or "question" in args)

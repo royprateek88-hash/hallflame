@@ -13,6 +13,7 @@ import time
 from hallflame.agent.backends import Backend, ToolCall, Turn
 from hallflame.agent.core import GUIDE_TOOLS, NO_PICTURE, Agent
 from hallflame.agent.tools import GUIDE_PROMPT
+from hallflame.safety import intent
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +37,8 @@ class Planner:
         # hard rules see the user's own words too: the voice model may drop a "but don't save it"
         # (as the older line: when both talk about saving or closing, the task decides). `rules` replaces both.
         self.agent.task_text = rules or (f"{heard}\n{task}" if heard else task)
-        if skill is not None and not rules:  # a taught "then save it" counts as asked for; today's words come later
+        if (skill is not None and not rules and skill.grants
+                and not intent.LEAVE_IT.search(intent.clean(self.agent.task_text))):  # a taught "then save it" counts as asked for; today's words come later
             self.agent.task_text = f"{skill.steps}\n{self.agent.task_text}"  # and win ("...but don't save")
         self.agent.paused.clear()
         self.agent.take_instructions()  # drop stale follow-ups

@@ -65,7 +65,7 @@ def read(hwnd: int, wait: float = 6.0, not_url: str = "") -> Page | None:
                 if unk:
                     rng = unk.QueryInterface(uia_gen.IUIAutomationTextPattern).DocumentRange
                     text = clean(rng.GetText(MAX_CHARS * 3) or "")
-            if text and (url, len(text)) == last and len(text) > 200:
+            if len(text) > 200 and last and last[0] == url and abs(len(text) - last[1]) <= 0.03 * len(text):
                 page = Page(url, str(doc.CurrentName or ""), text[:MAX_CHARS], _links(client, doc))
                 break
             if text:

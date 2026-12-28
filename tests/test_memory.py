@@ -83,15 +83,14 @@ def test_the_same_profile_three_times_is_asked_about_once(tmp_path):
         assert ("Work" in m.habit()) is ask
 
 
-def test_forget_everything_needs_a_second_yes(tmp_path, monkeypatch):
-    a = assistant(tmp_path)
+@pytest.mark.parametrize("ok", [False, True])
+def test_forget_everything_is_confirmed_on_the_card(tmp_path, ok):
+    a = assistant(tmp_path, ok=ok)
     call(a, "remember", text="x y", kind="fact")
-    assert call(a, "forget_memory", everything=True).startswith("nothing deleted yet")
-    assert call(a, "forget_memory", everything=True).startswith("nothing deleted yet"), "the model called twice"
-    now = time.monotonic()
-    monkeypatch.setattr("hallflame.agent.memory.time", NS(monotonic=lambda: now + 10, time=time.time))
-    assert call(a, "forget_memory", everything=True).startswith("deleted all")
-    assert "x y" not in everything_in(tmp_path)
+    a.memory.folder.joinpath("asked.txt").write_text("asha personal", encoding="utf-8")
+    assert call(a, "forget_memory", everything=True).startswith("deleted all" if ok else "nothing deleted")
+    left = everything_in(tmp_path)
+    assert ("x y" in left) is not ok and ("asha" in left) is not ok
 
 
 # ---------------------------------------------------------------- through the assistant

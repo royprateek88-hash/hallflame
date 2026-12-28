@@ -99,6 +99,8 @@ class Recorder:
             if el is None:
                 return
             element = {"kind": el.kind, "name": el.name}
+        if tool == "hotkey" and len(str(args.get("keys", ""))) == 1 and getattr(self.agent, "typed_password", False) is True:
+            return
         if tool == "click_at":
             return  # screen coordinates don't replay reliably
         self._steps.append(Step(tool, {k: v for k, v in args.items() if k != "element_id"}, element))

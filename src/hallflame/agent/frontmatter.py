@@ -11,7 +11,20 @@ import re
 _KEY = re.compile(r"^(\s*)([\w][\w -]*?)\s*:(?:\s+(.*))?$")
 
 
+_WHOLE_QUOTED = re.compile(r"""^\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*(#.*)?$""")
+
+
+def quote(text: str) -> str:
+    """A value that reads back as it is, whatever is in it. Plain words stay plain."""
+    if re.fullmatch(r"""[^\W_][^#\[\]"'\\]*""", text) and text == text.strip():
+        return text
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def _value(text: str):
+    if (m := _WHOLE_QUOTED.match(text)):
+        inner = m.group(1)
+        return re.sub(r"\\(.)", r"\1", inner[1:-1]) if inner[0] == '"' else inner[1:-1]
     text = re.sub(r"(^|\s)#.*$", "", text).strip()
     if text.startswith("[") and text.endswith("]"):
         return [v for v in (_plain(x) for x in text[1:-1].split(",")) if v]

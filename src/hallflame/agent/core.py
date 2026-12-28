@@ -295,6 +295,7 @@ class Agent:
             return "error: the user switched to another window meanwhile. Nothing was done; look again."
         if _acts_in_app(name, args) and private.is_private(_front_window()):
             log.info("%s not done: a private app is in front", name)
+            self.private_step = True
             return private.REFUSED
         if self.mode == "guide" and name not in GUIDE_TOOLS:
             return ("error: guide mode — don't act yourself. Highlight or point at what the user should do, "
@@ -328,13 +329,16 @@ class Agent:
         window = snap.window_title if snap else ""
         if name == "type_text" and snap is not None and _front_window() != snap.hwnd:
             window = _front_title() or window  # keys go to the window in front: judge (and name) that one
-        if name in ("type_text", "type_into") and await self._run(_is_password, getattr(el, "control", None)):
+        one_key = name == "hotkey" and len(str(args.get("keys", "")).strip()) == 1  # a password can be keyed in
+        if (name in ("type_text", "type_into") or one_key) and await self._run(_is_password, getattr(el, "control", None)):
             target_name = "Password" if "password" not in target_name.lower() else target_name
             self.private_step = self.typed_password = True
             logsafe.hide(str(args.get("text", "")))
         reason = needs_approval(name, args, target_name, window)
         if reason:
             self.private_step = True
+            if name in ("type_text", "type_into"):  # into a terminal: may be a sudo or ssh password
+                self.typed_password = True
             if target_rect:
                 self._flash(target_rect, f"Allow: {reason}?", ttl=0)
             self._status(f"Waiting for approval: {reason}")
@@ -369,7 +373,13 @@ class Agent:
             finally:
                 self.acting.clear()
                 self.last_action_end = time.monotonic()
-            result = private.scrub(result, hidden + private.titles())
+            hidden += private.titles()
+            shown = result
+            result = private.scrub(result, hidden)
+            about = str(args.get("title") or args.get("name") or "").strip().lower()
+            if (result != shown or private.is_private(_front_window())
+                    or len(about) > 2 and any(about in t.lower() for t in hidden)):
+                self.private_step = True  # it opened, closed or used an app you keep private
         log.info("%s %s -> %s", name, logsafe.args(args), logsafe.result(result))
         if target_rect and name in ("click", "click_at") and not result.startswith("error"):
             self._ripple(target_rect)  # a ripple where hallflame clicked
@@ -378,6 +388,15 @@ class Agent:
             await self._settle()
         self._work_window = _front_window()
         return result
+
+    async def confirm(self, what: str) -> bool:
+        """Ask with the Allow / Deny card for something that isn't an action on the screen."""
+        self.cancel.clear()
+        self.asking = True
+        try:
+            return bool(await self._ask(what)) and self.blocked() is None
+        finally:
+            self.asking = False
 
     async def _changed_since(self, name: str, snap, el, front: int | None) -> str | None:
         """After an approval wait, make sure what was approved is still what we'd act on."""
