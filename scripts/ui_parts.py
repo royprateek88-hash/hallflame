@@ -76,3 +76,29 @@ def pointer(p: QPainter, tip: QPointF, state: str = "working", word: str = "", s
     paint_chip(p, QPointF(0, 0), state, word)
     paint_shard(p, QPointF(0, 0), state, 1.05)
     p.restore()
+
+
+def card(show, scale: float = 1.0) -> QImage:
+    """One of the app's own cards (reminder, answer), drawn without showing it. `show(cards)` emits it."""
+    from hallflame.overlay import card as cards
+
+    class Hidden(cards.Card):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.setAttribute(Qt.WA_DontShowOnScreen)
+
+    real, cards.Card = cards.Card, Hidden
+    try:
+        holder = cards.Cards(QWidget(), lambda _t: None)
+        show(holder)
+        c = holder.cards[0]
+        img = QImage(round(c.width() * scale), round(c.height() * scale), QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.scale(scale, scale)
+        c.render(p, QPoint(0, 0), QRegion(), QWidget.RenderFlag.DrawChildren)
+        p.end()
+        return img
+    finally:
+        cards.Card = real
