@@ -1,24 +1,19 @@
 """Render the README header image: assets/header.png (1600x560)."""
 
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+from ui_parts import ROOT, pill, place, pointer
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
                            QRadialGradient)
-from PySide6.QtWidgets import QApplication
 
-from hallflame.overlay.flame import paint_app_icon, paint_flame
+from hallflame.overlay.flame import paint_app_icon
 
-app = QApplication(sys.argv)
 W, H = 1600, 560
 img = QImage(W, H, QImage.Format_ARGB32)
 p = QPainter(img)
 p.setRenderHint(QPainter.Antialiasing)
 p.setRenderHint(QPainter.TextAntialiasing)
+p.setRenderHint(QPainter.SmoothPixmapTransform)
 
 # warm light background with soft colour blooms
 bg = QLinearGradient(0, 0, W, H)
@@ -74,7 +69,7 @@ for c in chips:
     p.drawText(QRectF(x, 372, w, 38), Qt.AlignCenter, c)
     x += w + 12
 
-# mock: a window with hallflame's glass pill on top, a glow edge and a click ripple
+# mock: a window being worked on, with hallflame's real pill above it and its halo on the pointer
 win = QRectF(1100, 168, 400, 270)
 p.setPen(Qt.NoPen)
 p.setBrush(QColor(0, 0, 0, 22))
@@ -89,27 +84,14 @@ p.drawRect(QRectF(win.left(), win.top() + 30, win.width(), 14))
 for i, wdt in enumerate((300, 240, 270)):
     p.setBrush(QColor(228, 228, 231))
     p.drawRoundedRect(QRectF(win.left() + 28, win.top() + 76 + i * 34, wdt, 14), 7, 7)
-btn = QRectF(win.right() - 128, win.bottom() - 62, 100, 38)
+btn = QRectF(win.left() + 150, win.bottom() - 92, 128, 42)
 p.setBrush(QColor(37, 99, 235))
 p.drawRoundedRect(btn, 9, 9)
 p.setPen(QColor(255, 255, 255))
 fb = QFont("Segoe UI Variable Text", 14)
 fb.setWeight(QFont.DemiBold)
 p.setFont(fb)
-p.drawText(btn, Qt.AlignCenter, "Save")
-c = btn.center()
-for r, a in ((30, 120), (18, 200)):
-    p.setPen(QPen(QColor(255, 122, 26, a), 3))
-    p.setBrush(Qt.NoBrush)
-    p.drawEllipse(c, r, r)
-# cursor
-cur = QPainterPath(QPointF(c.x() + 4, c.y() + 2))
-for dx, dy in ((0, 28), (7, 21), (12, 32), (17, 30), (12, 19), (22, 19)):
-    cur.lineTo(c.x() + 4 + dx, c.y() + 2 + dy)
-cur.closeSubpath()
-p.setPen(QPen(QColor(255, 255, 255), 2))
-p.setBrush(QColor(24, 24, 27))
-p.drawPath(cur)
+p.drawText(btn.adjusted(20, 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, "Save")
 # glow edge around the mock window
 for i in range(6, 0, -1):
     gg = QLinearGradient(win.topLeft(), win.bottomRight())
@@ -118,19 +100,8 @@ for i in range(6, 0, -1):
     p.setPen(QPen(gg, 1))
     p.setBrush(Qt.NoBrush)
     p.drawRoundedRect(win.adjusted(-7 + i, -7 + i, 7 - i, 7 - i), 18, 18)
-# the glass pill above the window
-pill = QRectF(1232, 98, 136, 52)
-p.setPen(QPen(QColor(255, 255, 255, 230), 1.2))
-p.setBrush(QColor(255, 255, 255, 170))
-p.drawRoundedRect(pill, 12, 12)
-paint_flame(p, QRectF(pill.left() + 8, pill.top() + 6, 40, 40))
-p.setPen(QPen(QColor(255, 122, 26), 2.2, Qt.SolidLine, Qt.RoundCap))
-p.drawArc(QRectF(pill.left() + 6, pill.top() + 4, 44, 44), 30 * 16, 110 * 16)
-p.setPen(Qt.NoPen)
-p.setBrush(QColor(254, 226, 226))
-p.drawEllipse(QPointF(pill.right() - 30, pill.center().y()), 16, 16)
-p.setBrush(QColor(220, 38, 38))
-p.drawRect(QRectF(pill.right() - 35, pill.center().y() - 5, 10, 10))
+place(p, pill(lambda o: o.state_changed.emit("working")), QPointF(win.center().x(), 108), 1.7)
+pointer(p, QPointF(btn.right() - 32, btn.top() + 16), "working", "Clicking", 1.7)
 p.end()
 
 out = ROOT / "assets" / "header.png"

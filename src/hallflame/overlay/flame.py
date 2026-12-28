@@ -33,9 +33,9 @@ def _flame_path(cx: float, base: float, h: float, w: float, sway: float, lean: f
 
 
 def paint_flame(p: QPainter, rect: QRectF, t: float | None = None, intensity: float = 1.0,
-                scale: float = 1.0, color: float = 1.0) -> None:
+                scale: float = 1.0, color: float = 1.0, glow_max: float = math.inf) -> None:
     """Draw the flame inside `rect`. intensity 0..1 dims it (idle); scale grows it (voice level); color 0 = grey
-    (mic off / no connection)."""
+    (mic off / no connection). `glow_max` keeps the glow inside a small widget, or its edges get cut off square."""
 
     def tone(r: int, g: int, b: int, alpha: int) -> QColor:
         grey = 0.35 * r + 0.5 * g + 0.15 * b
@@ -53,12 +53,13 @@ def paint_flame(p: QPainter, rect: QRectF, t: float | None = None, intensity: fl
     a = max(0.0, min(1.0, intensity))
 
     # soft glow behind
-    glow = QRadialGradient(QPointF(cx, base - h * 0.35), h * 0.85)
+    reach = min(h * 0.85, glow_max)
+    glow = QRadialGradient(QPointF(cx, base - h * 0.35), reach)
     glow.setColorAt(0.0, tone(255, 130, 40, int(110 * a * color)))
     glow.setColorAt(1.0, tone(255, 70, 60, 0))
     p.setPen(Qt.NoPen)
     p.setBrush(glow)
-    p.drawEllipse(QPointF(cx, base - h * 0.35), h * 0.85, h * 0.85)
+    p.drawEllipse(QPointF(cx, base - h * 0.35), reach, reach)
 
     outer = QLinearGradient(QPointF(cx, base - h), QPointF(cx, base))
     outer.setColorAt(0.0, tone(255, 196, 64, int(255 * a)))

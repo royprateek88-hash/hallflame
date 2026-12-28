@@ -131,7 +131,7 @@ class FlameOrb(QWidget):
         p = QPainter(self)
         still = self.state in ("muted", "offline")
         paint_flame(p, QRectF(self.rect()).adjusted(3, 3, -3, -3), t=None if still else t, intensity=self._bright,
-                    scale=self._scale, color=self._color)
+                    scale=self._scale, color=self._color, glow_max=self.width() / 2 - 3)
         p.end()
 
 

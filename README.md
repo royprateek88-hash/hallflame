@@ -21,7 +21,7 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
 
 - 🎙️ **Just talk.** Gemini Live hears you and replies in real time. It starts acting as soon as it understands, and you can interrupt it at any moment: talk over it, press **Esc**, or click the flame.
 - 👀 **It sees what you see.** The active window streams to the voice model as frames, along with a numbered list of clickable elements. Simple and short multi-step requests are done directly, in a few seconds, with no separate planning step.
-- 🖱️ **Real cursor, real input.** The mouse flies visibly to each target in a gentle arc, with a little faceted shard riding its tip, sparks trailing while it flies, a state pill while it works (Working / Waiting for you / Done), and a ripple where it clicks. Text is pasted exactly, in any language and including emoji, then read back to verify; your clipboard is restored afterwards.
+- 🖱️ **Real cursor, real input.** The mouse flies visibly to each target in a gentle arc, with a comet tail while it flies and a ripple where it clicks. A glowing ring with one word (Opening, Typing, Clicking… then Done) stays around your pointer the whole time it works, including keyboard and system actions that don't move the mouse. Text is pasted exactly, in any language and including emoji, then read back to verify; your clipboard is restored afterwards.
 - 🧠 **A task brain for harder jobs.** Forms, searches and multi-step workflows go to a vision planner that works like a careful person: *look → act (several steps at once when it can) → check → repeat*. It keeps a progress log and asks when unsure.
 - 🧭 **Guide mode.** Say *"show me how to…"* and it highlights where to click, waits for you to do it, checks, then shows the next step.
 - 🔁 **Routines.** Say *"save that as morning setup"* after a task, then later *"run morning setup"* to replay it instantly. If the screen has changed, the planner finishes the job.
@@ -29,14 +29,20 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
   - It never saves, closes, sends, deletes or buys unless you said so; *"don't save"* always wins.
   - It asks before typing into password fields, opening command shells, or locking the PC or putting it to sleep.
   - A new request replaces the running one instead of queueing behind it.
-- ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass notch at the top of the screen with no running commentary. It's visible to you but left out of screenshots, screen recordings and screen sharing. Text appears only for approvals, questions and errors. Everything else shows at a glance:
-  - **Listening:** a faint ring breathes around the flame while the mic is live; heat-wave ripples follow your voice when it hears you; a softer dashed wave follows hallflame's own voice when it talks (so silence from your speakers points at the speakers, not hallflame).
-  - **Acknowledgement, like a smart-speaker ring:** the outline sweeps orange when your request is received, glows softly while it works, pulses red on an error, and turns amber when it needs your approval.
-  - **Network:** amber signal bars when the connection is slow, red when it's offline or reconnecting (hover for details), so "hallflame is stuck" and "the network is slow" look different.
+- 🙈 **You decide what it sees.**
+  - Muting the mic pauses the live screen feed too. The eye button on the pill turns the feed off on its own; hallflame then looks only while doing a task you gave it.
+  - Apps on the *never looks at* list are never read, captured, clicked or typed in. Password managers are on it from the start; add any app from the right-click menu.
+- ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass pill at the top of the screen: a flame, a small moving sign and one word. It's visible to you but left out of screenshots, screen recordings and screen sharing. Sentences appear only for approvals, questions and errors.
+
+<p align="center">
+  <img src="assets/states.png" alt="The pill in every state (Listening, Hearing you, Thinking, Working, Speaking, Mic off, Screen off, Offline) and the ring around the mouse pointer (Clicking, Typing, Opening, Your OK?, Done, Didn't work, Stopped)" width="100%">
+</p>
 
 ## Try it
 
 **Download:** grab `hallflame-windows.zip` from the [latest release](https://github.com/royprateek88-hash/hallflame/releases/latest), unzip it anywhere and run `hallflame.exe`. On first start it asks for a free [Gemini API key](https://aistudio.google.com/apikey) (the voice runs on Gemini Live). For the task brain you can keep Gemini or pick another provider (Groq, NVIDIA, OpenRouter, OpenAI, Anthropic Claude, local Ollama, or any OpenAI-compatible API) and paste its key. Change keys and model later with right-click → **API keys and model…**.
+
+> The new pill, the ring around the pointer and the screen-privacy controls are newer than the v0.2.0 download: run from source to get them until the next release.
 
 > Windows SmartScreen may warn because the app isn't code-signed: click *More info → Run anyway*.
 
@@ -50,7 +56,7 @@ copy .env.example .env      # add your GEMINI_API_KEY (free)
 uv run hallflame
 ```
 
-Then just talk. You can also hover the flame and click ⌨ to type a command. Some things to try:
+Then just talk. You can also hover the pill and click ⌨ to type a command. Some things to try:
 
 | Say… | What happens |
 |---|---|
@@ -72,22 +78,25 @@ Then just talk. You can also hover the flame and click ⌨ to type a command. So
 | **Move the mouse** | Pause; it resumes about 1.5 s after you stop |
 | **Esc twice** within 1 s, or the ■ button | Cancel the current task |
 | **Ctrl + Alt + Space** | Mute or unmute the microphone from anywhere |
-| Drag the flame / right-click it | Move it / menu: API keys and model, quit |
+| **👁** on the pill (hover it) | Turn the live screen feed on or off |
+| Drag the flame / right-click it | Move it / menu: screen sharing, apps it never looks at, API keys and model, quit |
 
-**Reading the notch**
+**Reading the pill**
 
 | You see | It means |
 |---|---|
-| Faint ring breathing around the flame | Mic is on, connected, listening |
-| Wavy ripples coming off the flame | It hears you |
-| Softer dashed wave | hallflame is talking (no sound? check your speakers / volume) |
-| Dim flame with a slashed dot | Mic muted (Ctrl + Alt + Space) |
-| Orange sweep around the edge | Your request was received |
-| Soft orange glow on the edge | Working on it |
-| Red pulses | Something failed or it didn't understand; the reason shows in text |
+| Small green dots, no word | Resting: mic is on and it's listening |
+| Tall green bars, "Hearing you" | It hears your voice |
+| "Thinking" | It got your words and is working out what to do |
+| "Working", soft orange edge, ring around your pointer | It's doing it |
+| Pink bars, "Speaking" | hallflame is talking (no sound? check your speakers) |
+| Grey flame, "Mic off" | It can't hear you (Ctrl + Alt + Space) |
+| Crossed-out eye | The live screen feed is off |
 | Amber edge with Allow / Deny | Waiting for your approval |
+| "Paused" | You have the mouse; it goes on when you let go |
+| Red pulses, "Error" | Something failed; the reason shows in text |
 | Amber signal bars | Slow network |
-| Red signal bars with × | Offline or reconnecting |
+| Grey flame, "Connecting" or "Offline" | No connection yet, or it's reconnecting: it can't hear you |
 
 ## How it works
 
@@ -115,7 +124,8 @@ Put these in `.env` (from source) or `%APPDATA%\hallflame\.env` (the app). The f
 | `GEMINI_API_KEY` | (required) | Free at aistudio.google.com |
 | `HALLFLAME_VOICE` | `Puck` | Any Gemini Live voice |
 | `HALLFLAME_TALK` | `silent` | `silent` (questions and failures only), `brief`, `chatty` |
-| `HALLFLAME_SCREEN_FEED` | `on` | Let the voice model watch the active window |
+| `HALLFLAME_SCREEN_FEED` | `on` | Let the voice model watch the active window (the 👁 button) |
+| `HALLFLAME_PRIVATE_APPS` | password managers | Apps hallflame never looks at, comma-separated: app names, `something.exe`, or words in a window title |
 | `HALLFLAME_ECHO_GUARD` | `on` | Mute the mic while it speaks (turn off with headphones) |
 | `HALLFLAME_PLANNER` | `auto` | `auto`, `gemini`, `groq`, `nvidia`, `openrouter`, `claude`, `openai`, `ollama` |
 | `HALLFLAME_PLANNER_MODEL` | `gemini-3.5-flash-lite` | Backup models are set in `HALLFLAME_PLANNER_FALLBACKS` |
@@ -151,10 +161,10 @@ The desktop and live tests only use their own temporary windows and files.
 src/hallflame/
   voice/       live.py (Gemini Live, reconnects, barge-in) · screenfeed.py · echo.py
   agent/       assistant.py (voice tools) · planner.py · backends.py · core.py · workflows.py · exact.py · tools.py
-  perception/  uia.py (UI Automation) · screen.py (screenshots, DPI)
+  perception/  uia.py (UI Automation) · screen.py (screenshots, DPI) · private.py (apps it never looks at)
   executor/    actions.py · win32.py (SendInput, clipboard, windows) · chrome.py
   safety/      gate.py (approvals) · intent.py (no unrequested save/close) · takeover.py (pause, Esc, hotkey)
-  overlay/     window.py (glass flame) · drawings.py (glow, companion cursor, ripple, guide marks) · cursor.py · flight.py · flame.py · setup.py
+  overlay/     window.py (glass pill) · presence.py (which state to show) · drawings.py (glow, ripple, guide marks) · cursor.py (ring around the pointer) · flight.py · flame.py · setup.py
 scripts/       benchmarks, previews, icon/header generators
 packaging/     PyInstaller build
 ```
@@ -164,7 +174,7 @@ packaging/     PyInstaller build
 **v0.2** (current, [download](https://github.com/royprateek88-hash/hallflame/releases/latest)) is young and moving fast; expect rough edges.
 
 **[v2 milestone](docs/V2_MILESTONE.md)** (full spec in the doc):
-- ✅ **Alive notch.** Ripples / heat wave on the flame while it hears you, a separate wave while it speaks, a muted dot.
+- ✅ **Alive notch.** Always shows its state: bars that follow your voice or hallflame's, one word, a grey flame when it can't hear you.
 - ✅ **Acknowledgement glow.** Orange sweep on a received request, soft glow while working, red on errors, amber for approvals.
 - ✅ **Network indicator.** Amber when slow, red when offline or reconnecting.
 - ✅ **Softer glass.** hallflame's own frosted glass: warm white, rounder (16 px) corners, a smaller notch. The pill is hidden from screenshots, recordings and screen sharing.
