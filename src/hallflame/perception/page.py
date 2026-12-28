@@ -48,15 +48,17 @@ def _document(client, hwnd: int):
     return best or (None, "")
 
 
-def read(hwnd: int, wait: float = 6.0, not_url: str = "") -> Page | None:
+def read(hwnd: int, wait: float = 6.0, not_url: str = "", stop=lambda: False) -> Page | None:
     """The page in window `hwnd`, once it has settled (its text stopped growing). None: no readable page.
-    `not_url`: the page before a click or a load; keep waiting while it's still that one. Runs on the UIA worker."""
+    `not_url`: the page before a click or a load; keep waiting while it's still that one. `stop()`: nobody needs it any
+    more. Runs on the UIA worker."""
     import comtypes.gen.UIAutomationClient as uia_gen
     import uiautomation as auto
 
     client = auto.uiautomation._AutomationClient.instance().IUIAutomation
     end, last, page = time.monotonic() + wait, None, None
-    while True:
+    doc = None
+    while not stop():
         try:
             doc, url = _document(client, hwnd)
             text = ""
@@ -87,10 +89,11 @@ def _links(client, doc) -> list[tuple[str, str]]:
         for p in (_NAME, _VALUE):
             req.AddProperty(p)
         found = doc.FindAllBuildCache(_DESCENDANTS, client.CreatePropertyCondition(_CONTROL_TYPE, _HYPERLINK), req)
+        count = found.Length  # (a page that is just reloading gives a NULL list)
     except Exception:  # noqa: BLE001
         return []
     out, seen = [], set()
-    for i in range(found.Length):
+    for i in range(count):
         try:
             e = found.GetElement(i)
             name, url = clean(e.CachedName or "").replace("\n", " "), str(e.GetCachedPropertyValue(_VALUE) or "")

@@ -31,22 +31,56 @@ PRIVATE_TASK = "(something private: details not kept)"
 _SECRET = re.compile(
     r"\b(pass\s?(word|code|phrase|key)s?|pass?wd|pwd|cvv|cvc|otp|api[ _-]?key|पासवर्ड|ओटीपी)(?!\w)"
     r"(?!\s+(manager|field|box|page|settings?)\b)"
-    r"|\bpins?\b\s*(code|number|no\.?)?\s*(is|:|=|hai)\b"
-    r"|(\bpins?\b|पिन)[^.\n]{0,60}?(?<!\d)\d{3,8}(?!\d)|\b\d{3,8}\b[^.\n]{0,30}(\bpins?\b|पिन)"
     r"|\b(verification|security|login|2fa|recovery|backup)\s+codes?\b"
     r"|\b(wi-?fi|network|recovery|secret|private|licen[cs]e|access)\s+(key|token)\b"
     r"|\b(seed|recovery)\s+(phrase|words)\b|\b(?:\d[ -]?){13,19}\b", re.IGNORECASE)
 # "sign in with admin and hunter2": there may be a password in it even though nobody says so
+# (not "log in to Gmail and open the latest email", not "Google se login karo")
+_LOGIN = r"\b(?:sign|log)(?:ging|ing)?[ -]?(?:in|on)\b(?!\s*(?:sheet|page|form|screen|button))"
+_SITE = r"(?:my\s+)?(?:google|gmail|facebook|microsoft|github|apple|phone|chrome|work|home|personal)\b"
 _CREDENTIALS = re.compile(
-    r"\b(sign|log)(ging|ing)?[ -]?(in|on)\b[^\n]*\b(with|using|as|user(name)?|and)\b"
-    r"|\blogin\b[^\n]*\b(with|using|as|user(name)?|and)\b|\bunlock\b[^\n]*\b(with|using)\b|\bcredentials?\b"
-    r"|\bse\s+(log|sign)[ -]?in\b", re.IGNORECASE)
+    rf"{_LOGIN}[^\n]*\b(?:(?:with|using|as)\s+(?!{_SITE})|user\s?(?:name|id)\b|(?:and|then)\s+(?:type|enter|use|fill|put|write)\b)"
+    rf"|{_LOGIN}\s+(?!(?:to|into|and|on|at)\b)\S+\s+(?:and|aur|/)\s+\S+"
+    rf"|{_LOGIN}[^\n]*(?:\S@\S|:\s*\S)"
+    rf"|\b(?:aur|and)\s+(?!{_SITE})\S+\s+se\s+{_LOGIN}"
+    r"|\bunlock\b[^\n]*\b(?:with|using)\b|\bcredentials?\b", re.IGNORECASE)
+_LOGIN_WORD = re.compile(_LOGIN, re.IGNORECASE)
+_MIXED = re.compile(r"(?<!\S)(?=\S*\d)(?=\S*[A-Za-z])(?!https?:)\S{6,}")  # "hunter2"
+
+_PIN = re.compile(r"\bpins?\b|पिन", re.IGNORECASE)
+_PIN_NOUN = re.compile(r"\b(the|my|your|his|her|their|our|atm|upi|card|debit|credit|bank|phone|sim|app|new|old|mera|meri|ka|ki|ke)\s*$", re.I)
+_PIN_VERB = re.compile(r"^\s+(the|this|these|that|it|a|an)\b|^[^.\n]*\b(to|on)\s+(the\s+|my\s+)?(task\s?bar|start|top|desktop|side\s?bar|note|board|wall|home)\b(?!.*\d{3})", re.I)
+_IS = re.compile(r"\b(is|hai|was|are)\b|[:=]", re.I)
+_ADDRESS = re.compile(r"\b(address|road|rd|street|nagar|colony|sector|flat|house|district|dist|city|village|post|postal|courier|deliver\w*)\b", re.I)
+_MONEY = re.compile(r"\b(atm|upi|card|bank|phone|lock|login|sim)\b", re.I)
+
+
+def _has_pin(text: str) -> bool:
+    """A PIN with its digits, or "the PIN is ...". Not "pin Excel 2019 to the taskbar", not the PIN code of an address."""
+    for line in re.split(r"[\n]|\.(?!\d)", text):
+        for m in _PIN.finditer(line):
+            before, after = line[:m.start()], line[m.end():]
+            verb = m.group().isascii() and _PIN_VERB.search(after) and not _PIN_NOUN.search(before) and not _IS.search(after)
+            if verb:
+                continue
+            if (_ADDRESS.search(line) and not _MONEY.search(line)
+                    and re.match(r"\s*(code|number|no)?\s*(is|hai|:|=|-)?\s*[1-9]\d{2}\s?\d{3}(?!\d)", after, re.I)):
+                continue
+            if (re.match(r"\s*(code|number|no\.?)?\s*((is|hai)\b|[:=])", after, re.I)
+                    or re.match(r".{0,60}?(?<!\d)\d{3,8}(?!\d)", after) or re.search(r"\b\d{3,8}\b.{0,30}$", before)):
+                return True
+    return False
+
+
+def _has_login(text: str) -> bool:
+    return _CREDENTIALS.search(text) is not None or any(
+        _LOGIN_WORD.search(line) and _MIXED.search(line) for line in text.splitlines())
 _STOP = set("a an the my me i is it to of in on at for and or do did you your what that this with please open go "
             "ka ki ke ko mera meri mere hai kya kar karo do na bhai se mein pe about know remember".split())
 
 
 def is_secret(text: str) -> bool:
-    return _SECRET.search(text or "") is not None
+    return _SECRET.search(text or "") is not None or _has_pin(text or "")
 
 
 def _words(text: str) -> set[str]:
@@ -163,7 +197,7 @@ class Memory:
         """One thing hallflame did. Never raises: history must not break the task it describes."""
         request = " ".join(QUOTED.sub("(text)", request or "").split())[:MAX_TEXT]  # quotes hold dictated text
         entry = {"text": request, "outcome": outcome, "app": app, "seconds": round(seconds, 1)}
-        if private or is_secret(request) or _CREDENTIALS.search(request):
+        if private or is_secret(request) or _has_login(request):
             entry["text"] = PRIVATE_TASK
         else:
             why = " ".join(QUOTED.sub("(text)", why or "").split())[:200]

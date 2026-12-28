@@ -46,6 +46,9 @@ class Reminder:
     day: int = 0               # the day of the month a monthly one belongs to (31 → 30 in April, 31 again in May)
     shown: float = 0.0         # fired and not answered yet
     snoozed: float = 0.0       # shows again at this time (the schedule itself stays as it is)
+    ahead: float = 0.0         # its "due soon" card was shown then and not answered yet
+    again: float = 0.0         # that card was snoozed: show it again at this time
+    clock: str = ""            # "09:00": the time a repeating one belongs to (the clocks may change)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:6])
 
     def describe(self) -> str:
@@ -67,7 +70,7 @@ def when(day: str, hhmm: str, in_minutes: float, repeat: str, now: datetime | No
     if in_minutes:
         if not 0 < in_minutes <= 60 * 24 * 366:
             raise ValueError("in_minutes must be between 1 minute and a year")
-        return (now + timedelta(minutes=in_minutes)).timestamp()
+        return now.timestamp() + in_minutes * 60  # (real minutes, also when the clocks change in between)
     m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", (hhmm or "").strip())
     if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
         raise ValueError("what time? Ask the user, then pass time as 24-hour HH:MM")
@@ -83,10 +86,9 @@ def when(day: str, hhmm: str, in_minutes: float, repeat: str, now: datetime | No
         if base <= now:
             if day == "today" and not repeat:
                 raise ValueError(f"{base:%H:%M} today is over (it's {now:%H:%M}). Ask if they mean tomorrow")
+            if day == "today":  # "every week on this day": a week on, not tomorrow
+                return following(base.timestamp(), repeat, base.day, now.timestamp(), hhmm)
             base += timedelta(days=1)
-        if repeat == "weekdays":
-            while base.weekday() > 4:
-                base += timedelta(days=1)
     else:
         try:
             base = base.replace(**dict(zip(("year", "month", "day"), map(int, day.split("-")), strict=True)))
@@ -94,12 +96,16 @@ def when(day: str, hhmm: str, in_minutes: float, repeat: str, now: datetime | No
             raise ValueError("day must be today, tomorrow, a weekday or YYYY-MM-DD") from None
         if base <= now:
             raise ValueError(f"{base:%d %b %Y %H:%M} is in the past (it's {now:%d %b %Y %H:%M} now)")
+    while repeat == "weekdays" and base.weekday() > 4:
+        base += timedelta(days=1)
     return base.timestamp()
 
 
-def following(at: float, repeat: str, day: int, now: float) -> float:
+def following(at: float, repeat: str, day: int, now: float, hhmm: str = "") -> float:
     """The next time after `now` (missed ones are skipped, not shown one by one)."""
     t = datetime.fromtimestamp(at)
+    if (m := re.fullmatch(r"(\d{1,2})[:.](\d{2})", hhmm.strip())):  # not the hour a clock change moved it to
+        t = t.replace(hour=int(m.group(1)), minute=int(m.group(2)))
     while t.timestamp() <= now:
         if repeat == "monthly":
             y, m = (t.year + t.month // 12, t.month % 12 + 1)
@@ -120,34 +126,59 @@ class Reminders:
         self._items: list[Reminder] = []
         self._quiet_nudges: dict[str, float] = {}  # habit → not before this moment (inf: never again)
         self._nudged: list[float] = []
-        self._load()
+        self._unread = False                     # there is a file, but it couldn't be read yet: never write over it
+        self._load(tries=5)
 
     # ------------------------------------------------------------------ file
 
-    def _load(self) -> None:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as exc:
-            log.warning("reminders can't be read (%s); starting with none, the old file is kept", type(exc).__name__)
+    def _load(self, tries: int = 1) -> None:
+        for left in range(tries - 1, -1, -1):
+            self._unread = False
             try:
-                self.path.replace(self.path.with_suffix(".damaged"))
-            except OSError:
-                pass
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("not a list of reminders")
+                break
+            except FileNotFoundError:
+                return
+            except OSError as exc:  # locked for a moment (a virus scan, a backup): the file itself is fine
+                self._unread = True
+                if left:
+                    time.sleep(0.1)
+                elif tries > 1:
+                    log.warning("reminders can't be read yet (%s); trying again later", type(exc).__name__)
+            except ValueError:
+                log.warning("the reminders file is damaged; it's kept as .damaged")
+                try:
+                    self.path.replace(self.path.with_suffix(".damaged"))
+                except OSError:
+                    self._unread = True
+                return
+        else:
             return
-        for d in data.get("reminders", []) if isinstance(data, dict) else []:
+        for d in data.get("reminders") or []:
             try:
                 r = Reminder(**{k: v for k, v in d.items() if k in Reminder.__dataclass_fields__})
                 r.at, r.snoozed, r.text = float(r.at), float(r.snoozed), str(r.text)
                 self._items.append(r)
             except (TypeError, ValueError, AttributeError):
                 continue
-        if isinstance(data, dict):
-            self._quiet_nudges = {str(k): float("inf") for k in data.get("no_suggestions", [])}
-            self._nudged = [float(t) for t in data.get("suggested", []) if isinstance(t, (int, float))]
+        self._quiet_nudges |= {str(k): float("inf") for k in data.get("no_suggestions") or []}
+        self._nudged = [float(t) for t in data.get("suggested") or [] if isinstance(t, (int, float))]
+
+    def catch_up(self, now: float) -> None:
+        """Read the file now if it couldn't be read at the start."""
+        with self._lock:
+            if self._unread:
+                self._load()
+                if not self._unread:
+                    self.missed(now)
 
     def _save(self) -> None:
+        if self._unread:
+            self._load()  # adds what is in it to what we have
+            if self._unread:
+                raise PermissionError("the reminders file can't be read right now")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         never = [k for k, v in self._quiet_nudges.items() if v == float("inf")]
@@ -180,7 +211,8 @@ class Reminders:
             moment = when(day, at, in_minutes, repeat)
             r = Reminder(text[:300], moment, repeat, "", task[:400], urgent,
                          sorted({int(m) for m in warn or [] if 0 < int(m) <= 60 * 24 * 31}, reverse=True),
-                         warned=time.time(), day=datetime.fromtimestamp(moment).day)
+                         warned=time.time(), day=datetime.fromtimestamp(moment).day,
+                         clock=(at.strip() or f"{datetime.fromtimestamp(moment):%H:%M}") if repeat else "")
         with self._lock:
             if len(self._items) >= MAX_REMINDERS:
                 raise ValueError("there are too many reminders already; ask which ones can go")
@@ -203,25 +235,31 @@ class Reminders:
 
     def last_shown(self) -> Reminder | None:
         with self._lock:
-            return max((r for r in self._items if r.shown), key=lambda r: r.shown, default=None)
+            return max((r for r in self._items if r.shown or r.ahead), key=lambda r: max(r.shown, r.ahead), default=None)
 
     def snooze(self, rid: str, minutes: float) -> Reminder | None:
         with self._lock:
             r = self.get(rid) if rid else self.last_shown()
             if r is None:
                 return None
-            r.snoozed, r.shown = time.time() + min(max(minutes, 1), 60 * 24 * 31) * 60, 0.0
+            until = time.time() + min(max(minutes, 1), 60 * 24 * 31) * 60
+            if r.ahead > r.shown:  # its "due soon" card: that one comes again, the deadline stays
+                r.again, r.ahead = until, 0.0
+            else:
+                r.snoozed, r.shown = until, 0.0
             self._save()
             return r
 
     def dismiss(self, rid: str) -> Reminder | None:
-        """Answered: a one-time reminder is gone, a repeating one waits for its next time."""
+        """Answered: a one-time reminder is gone, a repeating one waits for its next time. One whose time is still to
+        come (only its "due soon" card was up) stays."""
         with self._lock:
             r = self.get(rid) if rid else self.last_shown()
             if r is None:
                 return None
-            r.shown = 0.0
-            if not r.repeat and (r.app or r.at <= time.time()) and not r.snoozed:
+            answered = r.shown or r.snoozed
+            r.shown = r.snoozed = r.ahead = r.again = 0.0
+            if not r.repeat and (answered if r.app else r.at <= time.time()):
                 self._items.remove(r)
             self._save()
             return r
@@ -244,16 +282,16 @@ class Reminders:
                     note = f"was due {clock(r.at)}" if now - r.at > LATE else ""
                 if r.at and not r.app and note is None and r.at > now:
                     ahead = [m for m in r.warn if r.warned < r.at - m * 60 <= now]
-                    if ahead:
-                        r.warned = now
+                    if ahead or r.again and r.again <= now:
+                        r.warned, r.ahead, r.again = now if ahead else r.warned, now, 0.0
                         note = f"due {clock(r.at)}"
                         out.append((r, note))  # only a heads-up: it isn't answered by being seen
                         continue
                 if note is None:
                     continue
-                r.shown = now
+                r.shown, r.ahead, r.again = now, 0.0, 0.0
                 if r.repeat and r.at and r.at <= now:
-                    r.at, r.warned = following(r.at, r.repeat, r.day, now), now
+                    r.at, r.warned = following(r.at, r.repeat, r.day, now, r.clock), now
                 out.append((r, note))
             if out:
                 try:
@@ -266,6 +304,8 @@ class Reminders:
         """At start: one that was on screen and never answered shows again."""
         with self._lock:
             for r in self._items:
+                if r.ahead:
+                    r.again, r.ahead = r.again or now, 0.0
                 if r.shown and not r.snoozed:
                     r.shown = 0.0
                     if r.app or r.repeat:
@@ -287,7 +327,7 @@ class Reminders:
             except OSError:
                 return ""
             for e in history:
-                if e.get("outcome") == "done" and e["text"] != PRIVATE_TASK:
+                if e.get("outcome") == "done" and e["text"] != PRIVATE_TASK and "(text)" not in e["text"]:  # (its words are gone)
                     done.setdefault(e["text"].lower(), []).append(datetime.fromtimestamp(e["at"]))
             minute = now.hour * 60 + now.minute
             for text, times in done.items():
@@ -311,13 +351,38 @@ class Reminders:
             self._save()
 
 
-def _is_app(wanted: str, process: str) -> bool:
-    wanted, process = wanted.lower().removesuffix(".exe"), process.lower().removesuffix(".exe")
-    words = {"word": "winword", "powerpoint": "powerpnt", "edge": "msedge", "vs code": "code", "file explorer": "explorer",
-             "outlook": "outlook|olk", "calculator": "calculatorapp"}
+STORE_HOST = "applicationframehost.exe"  # the program behind the windows of many Store apps
+_PROGRAMS = {
+    "word": "winword", "powerpoint": "powerpnt", "edge": "msedge", "vs code": "code", "vscode": "code",
+    "visual studio code": "code", "visual studio": "devenv", "file explorer": "explorer", "files": "explorer",
+    "outlook": "outlook|olk", "calculator": "calculatorapp", "paint": "mspaint", "teams": "ms-teams|msteams",
+    "terminal": "windowsterminal", "windows terminal": "windowsterminal", "command prompt": "cmd|windowsterminal",
+    "task manager": "taskmgr", "acrobat": "acrobat|acrord32", "adobe reader": "acrobat|acrord32", "obs": "obs64|obs32",
+    "obs studio": "obs64|obs32", "after effects": "afterfx", "adobe after effects": "afterfx", "premiere": "adobe premiere pro",
+    "premiere pro": "adobe premiere pro", "adobe photoshop": "photoshop", "adobe illustrator": "illustrator"}
+
+
+def _is_app(wanted: str, window: str) -> bool:
+    """`window`: its program, and after a line break the app's name as the window's title gives it."""
+    wanted = " ".join(wanted.lower().removesuffix(".exe").split())
+    process, _, shown = window.lower().partition("\n")
+    process = process.removesuffix(".exe")
     short = re.sub(r"^(microsoft|google|ms)\s+", "", wanted)
-    names = {wanted, short, *words.get(short, "").split("|")} - {""}
-    return process in names or any(process == n.replace(" ", "") for n in names)
+    names = {wanted, short, *_PROGRAMS.get(short, "").split("|")} - {""}
+    plain = {process, re.split(r"[._]", process)[0], re.sub(r"(64|32)$", "", process)}  # whatsapp.root, obs64
+    return (bool(plain & (names | {n.replace(" ", "") for n in names}))
+            or bool(shown) and re.sub(r"^(microsoft|google)\s+", "", shown) in (wanted, short))
+
+
+def known_app(name: str) -> bool:
+    """Is there an app by this name (as far as we can tell)?"""
+    from hallflame.executor import startapps
+
+    name = " ".join(name.lower().removesuffix(".exe").split())
+    short = re.sub(r"^(microsoft|google|ms)\s+", "", name)
+    apps = startapps.all_apps(1.0)
+    return (short in _PROGRAMS or not apps or startapps.lookup(name, apps=apps) is not None
+            or any(_is_app(name, w) for w in running_apps().values()))
 
 
 # ---------------------------------------------------------------- is this a good moment?
@@ -351,10 +416,21 @@ def _do_not_disturb() -> bool:
 
 
 def running_apps() -> dict[int, str]:
-    """Open windows → their program (only names, compared here and never stored)."""
+    """Open windows → their program, and the app's name from the title (compared here, never stored or logged)."""
     from hallflame.executor import win32
 
-    return {h: win32.process_name(h) for h, _t in win32.list_windows()}
+    out = {}
+    for h, title in win32.list_windows():
+        app = re.split(r"\s[-–—]\s", " ".join(title.split()))[-1]  # "Document1 - Word", "x.py - Visual Studio Code"
+        if (process := win32.process_name(h).lower()):
+            out[h] = f"{process}\n{app}"
+    return out
+
+
+def _which(window: str) -> str:
+    """What makes two windows the same app: the program; for a Store app its name."""
+    process, _, shown = window.partition("\n")
+    return shown if process == STORE_HOST else process
 
 
 class Scheduler:
@@ -379,15 +455,16 @@ class Scheduler:
 
     async def tick(self) -> None:
         now = time.time()
+        self.store.catch_up(now)
         if any(r.app for r in self.store.all()):
             apps = await asyncio.to_thread(self.apps)
             if self._seen is not None:
-                before = {_n for _n in self._seen.values()}
-                self._opened |= {n for h, n in apps.items() if h not in self._seen and n and n not in before}
+                before = {_which(n) for n in self._seen.values()}
+                self._opened |= {n for h, n in apps.items() if h not in self._seen and n and _which(n) not in before}
             self._seen = apps
         else:
             self._seen, self._opened = None, set()
-        waiting = self._opened or any((r.snoozed or r.at or now + 1) <= now or r.warn for r in self.store.all())
+        waiting = self._opened or any((r.snoozed or r.at or now + 1) <= now or r.warn or r.again for r in self.store.all())
         nudge_time = self.store.nudges and now >= self._next_suggestion
         if not waiting and not nudge_time or self.is_quiet():
             return

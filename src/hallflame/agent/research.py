@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -26,6 +27,8 @@ ENGINES = ("https://www.google.com/search?q=", "https://duckduckgo.com/?q=")
 LIMITS = {"quick": (6, 40.0, 1), "deep": (14, 95.0, 2)}  # steps, seconds, different sites needed
 PAGE_CHARS = {"quick": 6000, "deep": 7000, "small": 2500}
 BUSY_WAIT = 4.0
+MIN_LOAD = 4.0       # with less time left than this, no more pages are opened
+ANSWER_TIME = 15.0   # for the model's last reply, after the reading time
 OLD_PAGE_CHARS = 2500  # of pages read earlier, once there are several
 _BLOCKED = re.compile(r"/sorry/|consent\.google|unusual traffic|are you a robot|verify you are human", re.I)
 _LOGIN = re.compile(r"accounts\.google|/(log|sign)[-_]?in\b|/signup|/register|/checkout|/cart\b|/logout", re.I)
@@ -91,12 +94,34 @@ def site(url: str) -> str:
     return host.removeprefix("www.")
 
 
+_SECOND_LEVEL = {"co", "com", "org", "gov", "net", "ac", "edu", "gob", "go", "or", "ne", "nic", "res", "gen", "firm",
+                 "ind", "ltd", "plc", "nhs"}
+# the user's own things, which often share a domain with public pages (mail.yahoo.com and finance.yahoo.com)
+_PERSONAL = {"mail", "inbox", "outlook", "webmail", "docs", "drive", "calendar", "accounts", "account", "myaccount",
+             "photos", "messages", "chat", "web", "keep", "contacts", "meet", "cloud"}
+
+
 def _base(host: str) -> str:
-    """m.example.co.in → example (enough to tell whether two addresses are the same company's)."""
-    parts = [p for p in host.split(".") if p]
-    while len(parts) > 1 and (len(parts[-1]) <= 3 or parts[-1] in ("info", "shop", "store")):
-        parts.pop()
-    return parts[-1] if parts else ""
+    """m.example.co.in → example, edition.cnn.com → cnn (enough to tell whether two addresses are the same company's)."""
+    parts = [p for p in host.lower().split(".") if p]
+    if len(parts) > 2 and len(parts[-1]) == 2 and parts[-2] in _SECOND_LEVEL:
+        return parts[-3]
+    return parts[-2] if len(parts) > 1 else "".join(parts)
+
+
+def is_expected(url: str, host: str, query: str = "") -> bool:
+    """Is this the page that was opened? `query`: a results page, which must be the one for this search."""
+    here, parts = site(url), urlsplit(url)
+    if query:
+        if _base(here) == _base(host) and _BLOCKED.search(url):
+            return True  # its robot or consent page: the search didn't work
+        engine = (re.fullmatch(r"google\.(com|co\.\w\w|com\.\w\w|\w\w)", here) and parts.path == "/search"
+                  if _base(host) == "google" else here == host)
+        asked = (parse_qs(parts.query).get("q") or [""])[0]
+        return bool(engine) and asked.lower().split() == query.lower().split()
+    if not host or here == host:
+        return bool(host)
+    return _base(here) == _base(host) != "google" and here.split(".")[0] not in _PERSONAL
 
 
 def expected_site(name: str, url: str) -> str:
@@ -131,11 +156,44 @@ def _numbers(text: str) -> set[str]:
     return {n.replace(",", "").rstrip(".") for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
 
 
-def missing_numbers(answer: str, question: str, pages: list[Read]) -> list[str]:
-    """Numbers in the answer that none of the cited pages (nor the question) contain."""
-    known = _numbers(question + "\n" + "\n".join(p.page.text for p in pages))
+_HALF = r"(?:\s*([ap])\.?\s?m\b\.?)"
+_TIME = re.compile(rf"(?<![\d.,:])(\d{{1,2}})(?:[:.](\d{{2}}))?{_HALF}|(?<![\d.,:])(\d{{1,2}}):(\d{{2}})(?![\d:])"
+                   r"|(?<![\d.,:])(\d{1,2})\s*(?:baje|o'?clock|बजे)", re.I)
+_RANGE_START = re.compile(rf"(?<![\d.,:])(\d{{1,2}})(?:[:.](\d{{2}}))?\s*(?:-|–|—|to|till|until|se)\s*\d{{1,2}}(?:[:.]\d{{2}})?{_HALF}", re.I)
+# a single digit is only checked where it is a value ("7%", "₹5", "4 GB"), not where the answer counts something
+_SMALL = re.compile(r"(?:₹|\$|€|£|\brs\.?|\binr|\busd)\s*(\d)(?![\d.,]*\d)|(?<![\d.,])(\d)\s*(?:%|(?:percent|gb|tb|mb|kg|km|cm|mm|inch(?:es)?|"
+                    r"hours?|hrs?|minutes?|mins?|days?|stars?|lakhs?|crores?|million|billion|rupees|dollars|rupaye)\b)", re.I)
+
+
+def _times(text: str) -> list[tuple[str, int, bool]]:
+    """(as written, minutes of the day, is it clear which half of the day)."""
+    out = []
+    for m in _TIME.finditer(text):
+        h, mins, half, h24, m24, baje = m.groups()
+        hour, minute = int(h or h24 or baje), int(mins or m24 or 0)
+        if hour > 24 or minute > 59:
+            continue
+        if half:
+            hour = hour % 12 + (12 if half.lower() == "p" else 0)
+        out.append((m.group().strip(), hour % 24 * 60 + minute, bool(half) or hour > 12))
+    return out
+
+
+def missing_numbers(answer: str, pages: list[Read]) -> list[str]:
+    """Numbers and times in the answer that none of the cited pages contain."""
+    text = "\n".join(p.page.text for p in pages)
+    known = _numbers(text)
     known |= {n.split(".")[0] for n in known} | {str(int(n)) for n in known if n.isdigit()}
-    return sorted(n for n in _numbers(answer) - known if len(n.replace(".", "")) > 1)
+    sure, unsure = set(), set()  # "6 PM" (or 18:00); "6:00" and the 9 of "9 - 5 PM", which can be either half
+    for _w, at, clear in _times(text):
+        (sure if clear else unsure).add(at if clear else at % 720)
+    unsure |= {int(m.group(1)) % 12 * 60 + int(m.group(2) or 0) for m in _RANGE_START.finditer(text)}
+    sure |= {at for word, at in (("noon", 720), ("midnight", 0)) if re.search(rf"\b{word}\b", text, re.I)}
+    odd = [w for w, at, clear in _times(answer)
+           if at % 720 not in unsure and (at not in sure if clear else at % 720 not in {s % 720 for s in sure})]
+    rest = _TIME.sub(" ", answer)
+    small = {a or b for a, b in _SMALL.findall(rest)}
+    return list(dict.fromkeys(odd)) + sorted(n for n in _numbers(rest) - known if len(n.replace(".", "")) > 1 or n in small)
 
 
 class Research:
@@ -145,6 +203,8 @@ class Research:
         self.reader = reader or self._read_front  # (tests read pretend pages)
         self.on_answer = lambda _answer: None      # the card with the sources
         self.last: Answer | None = None
+        self._over = threading.Event()             # this run ended: its page reader must not hold up what comes next
+        self._deadline = 0.0
 
     async def run(self, question: str, depth: str = "quick") -> str:
         agent = self.agent
@@ -154,26 +214,35 @@ class Research:
         agent.task_text = question
         agent.task_running = True
         self.last = None
+        self._over = over = threading.Event()
         try:
             return await self._run(question, depth if depth in LIMITS else "quick")
         finally:
+            over.set()
             agent.task_running = False
 
     async def _run(self, question: str, depth: str) -> str:
         agent = self.agent
         steps, seconds, sites = LIMITS[depth]
         started, reads, notes, objections, busy = time.monotonic(), [], [], 0, False
+        self._deadline = started + seconds
+        self._echo_told = False
+
+        async def ask(size: str, late: bool):  # the answer itself may come a little after the reading time is up
+            return await asyncio.wait_for(self.backend.next_actions([_turn(question, size, sites, reads, notes, late)]),
+                                          max(5.0, self._deadline + ANSWER_TIME - time.monotonic()))
+
         searched: set[str] = set()
         for step in range(1, steps + 2):
             if (b := agent.blocked()):
                 return b
             for extra in agent.take_instructions():
                 question += f"\n(The user added: {extra})"
-            late = step > steps or time.monotonic() - started > seconds
+            late = step > steps or time.monotonic() > self._deadline
             agent.status(f"Researching (step {step})")
             t0 = time.monotonic()
             try:
-                reply = await self.backend.next_actions([_turn(question, depth, sites, reads, notes, late)])
+                reply = await ask(depth, late)
             except Exception as exc:  # noqa: BLE001 - every provider busy: once more, with less to read
                 log.warning("research: the model didn't answer (%s)", logsafe.error(exc))
                 if busy or agent.blocked():
@@ -181,7 +250,7 @@ class Research:
                 busy = True
                 await asyncio.sleep(BUSY_WAIT)
                 try:
-                    reply = await self.backend.next_actions([_turn(question, "small", sites, reads, notes, late)])
+                    reply = await ask("small", late)
                 except Exception:  # noqa: BLE001
                     return "failed: the AI model is busy right now; the pages are open in the browser"
             if (b := agent.blocked()):
@@ -224,7 +293,7 @@ class Research:
 
     async def _search(self, query: str, reads: list[Read]) -> str:
         for engine in ENGINES:
-            page, why = await self._load(engine + quote_plus(query), site(engine))
+            page, why = await self._load(engine + quote_plus(query), site(engine), query)
             if page is not None and not _BLOCKED.search(page.url + page.text[:400]):
                 reads.append(Read(page, usable_links(page, True), search=True))
                 return f"Searched \"{query}\": [P{len(reads)}]."
@@ -255,19 +324,24 @@ class Research:
         for i, r in enumerate(list(reads), 1):
             for n, (name, url) in enumerate(r.links if r.search else [], 1):
                 have = {_base(x.site) for x in reads if not x.search}
-                if len(have) >= sites or tried >= 3 or self.agent.blocked():
+                if len(have) >= sites or tried >= 3 or self.agent.blocked() or self._left() < MIN_LOAD:
                     return
                 if _base(expected_site(name, url)) not in have:
                     tried += 1
                     notes.append(await self._open(f"P{i}.{n}", reads))
 
-    async def _load(self, url: str, host: str) -> tuple[Page | None, str]:
+    def _left(self) -> float:
+        return self._deadline - time.monotonic()
+
+    async def _load(self, url: str, host: str, query: str = "") -> tuple[Page | None, str]:
         """Open an address in the user's browser and read it. Never another page they switched to."""
+        if self._left() < MIN_LOAD:
+            return None, "no time left for another page"
         result = await self.agent.call("open_url", {"url": url})
         if result.startswith(("error", "denied", "blocked", "cancelled", "stopped", "paused")):
             return None, result.split(":", 1)[-1].strip()[:120]
         t0 = time.monotonic()
-        page = await self.reader(host)
+        page = await self.reader(host, query)
         log.info("research page: %s after %.1fs", "read" if isinstance(page, Page) else page or "nothing readable", time.monotonic() - t0)
         if isinstance(page, str):
             return None, page
@@ -275,7 +349,7 @@ class Research:
             return None, "the page has no readable text"
         return page, ""
 
-    async def _read_front(self, host: str) -> Page | str | None:
+    async def _read_front(self, host: str, query: str = "") -> Page | str | None:
         from hallflame.executor import actions
         from hallflame.perception import page as pages
 
@@ -284,7 +358,9 @@ class Research:
             return "no browser window is open"
         if private.is_private(found[0]):
             return "a private page is in front"
-        page = await self.agent._run(_read_expected, pages.read, found[0], host, self.agent.cancel)
+        cancel, over = self.agent.cancel, self._over
+        page = await self.agent._run(_read_expected, pages.read, found[0], lambda url: is_expected(url, host, query),
+                                     lambda: cancel.is_set() or over.is_set(), max(1.0, min(9.0, self._left())))
         if page is not None and private.is_private(found[0]):
             return "a private page is in front"
         return page
@@ -305,7 +381,16 @@ class Research:
             return "failed: no source was found for an answer", "Name the pages the answer comes from, e.g. [\"P1\"]. Search first if there are none."
         notes = []
         problem = ""
-        if (odd := missing_numbers(text, question, cited)):
+        odd = missing_numbers(text, cited)
+        echoed = [n for n in odd if n in _numbers(question) or n.lower() in question.lower()]
+        odd = [n for n in odd if n not in echoed]
+        if echoed:  # "does it cost 79,900?" must not turn into "yes, 79,900", with a source
+            notes.append(f"From the question, not on the source: {', '.join(echoed)}.")
+            if not self._echo_told:
+                self._echo_told = True
+                problem = (f"{', '.join(echoed)} is only in the question, not on the pages you cite. If the pages say something "
+                           "else, answer with what they say; otherwise give the same answer again.")
+        if odd:
             problem = (f"These numbers aren't on the pages you cite: {', '.join(odd)}. Copy them exactly as written, cite the "
                        "page that has them, or if you worked them out yourself say so.")
             notes.append(f"Not found word for word on the source: {', '.join(odd)}.")
@@ -319,13 +404,13 @@ class Research:
         return "done: " + self.last.spoken(), problem
 
 
-def _read_expected(read, hwnd: int, host: str, cancel) -> Page | str | None:
-    """Wait for the page of `host` in this window; whatever else is shown there is not read out."""
-    end, other = time.monotonic() + 9.0, False
-    while time.monotonic() < end and not cancel.is_set():
-        page = read(hwnd, wait=min(5.0, max(0.5, end - time.monotonic())))
-        if page is not None:
-            if not host or _base(site(page.url)) == _base(host) or _BLOCKED.search(page.url):
+def _read_expected(read, hwnd: int, expected, stop, limit: float = 9.0) -> Page | str | None:
+    """Wait for the page whose address is `expected` in this window; whatever else is shown there is not read out."""
+    end, other = time.monotonic() + limit, False
+    while time.monotonic() < end and not stop():
+        page = read(hwnd, wait=min(5.0, max(0.5, end - time.monotonic())), stop=stop)
+        if page is not None and not stop():
+            if expected(page.url):
                 return page
             other = True
         time.sleep(0.3)

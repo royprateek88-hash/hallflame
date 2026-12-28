@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -378,7 +379,7 @@ class Agent:
             result = private.scrub(result, hidden)
             about = str(args.get("title") or args.get("name") or "").strip().lower()
             if (result != shown or private.is_private(_front_window())
-                    or len(about) > 2 and any(about in t.lower() for t in hidden)):
+                    or len(about) > 2 and any(re.search(rf"(?<!\w){re.escape(about)}(?!\w)", t.lower()) for t in hidden)):
                 self.private_step = True  # it opened, closed or used an app you keep private
         log.info("%s %s -> %s", name, logsafe.args(args), logsafe.result(result))
         if target_rect and name in ("click", "click_at") and not result.startswith("error"):

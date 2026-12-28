@@ -177,6 +177,8 @@ def main() -> None:
         """Allow/Deny on the pill. Settles as False the moment the task is cancelled or hallflame stops,
         however that happened (voice "stop", a new request, Esc, Stop), and always clears the card + shard."""
         fut = loop.create_future()
+        if (old := pending.get("approval")) is not None and not old.done():
+            old.set_result(False)  # its card is replaced by this one: nobody can answer it any more
         pending["approval"] = fut
         awaiting_user.set()
         overlay.approval_requested.emit(reason)

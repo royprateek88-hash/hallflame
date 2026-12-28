@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import webbrowser
 from collections.abc import Callable
+from datetime import datetime
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
@@ -54,6 +55,7 @@ class Card(QWidget):
             row.addWidget(b)
         root.addSpacing(4)
         root.addLayout(row)
+        self._seconds = seconds
         self._timer = QTimer(self, singleShot=True, timeout=self.finish)
         if seconds:
             self._timer.start(seconds * 1000)
@@ -70,6 +72,10 @@ class Card(QWidget):
 
     def enterEvent(self, _e) -> None:  # noqa: N802 - being read: don't take it away
         self._timer.stop()
+
+    def leaveEvent(self, _e) -> None:  # noqa: N802
+        if self._seconds:
+            self._timer.start(self._seconds * 1000)
 
     def showEvent(self, e) -> None:  # noqa: N802
         super().showEvent(e)
@@ -114,7 +120,7 @@ class Cards(QWidget):
 
     def _reminder(self, r, note: str) -> None:
         heads_up = note.startswith("due ")
-        done = lambda: None if heads_up else self._store(self.reminders.dismiss, r.id)  # noqa: E731
+        done = lambda: self._store(self.reminders.dismiss, r.id)  # noqa: E731 - (of a heads-up: only the card goes)
 
         def do_it() -> None:
             done()
@@ -131,8 +137,11 @@ class Cards(QWidget):
 
     def _answer(self, a) -> None:
         names = dict((url, name) for name, url in a.sources)
-        self._add(Card("answer", "Found on the web", a.text + (f"\n{a.note}" if a.note else ""), [
-            ("Copy", lambda: QApplication.clipboard().setText(a.text), False), ("Close", lambda: None, True)],
+        when = f"{datetime.fromtimestamp(a.at):%d %b %Y, %H:%M}"
+        text = a.text + (f"\n{a.note}" if a.note else "")
+        copied = f"{text}\n(As of {when}. {', '.join(url for _n, url in a.sources)})"
+        self._add(Card("answer", f"Found on the web · {when}", text, [
+            ("Copy", lambda: QApplication.clipboard().setText(copied), False), ("Close", lambda: None, True)],
             [(n, u) for u, n in names.items()], ANSWER_SECONDS))
 
     def _add(self, card: Card) -> None:

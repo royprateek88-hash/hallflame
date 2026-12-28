@@ -57,10 +57,12 @@ NO_CLOSE = re.compile(
     rf"\b{_NEG}\s+(clos(e|ing)|quit|exit|shut)\b"
     rf"|{_forbids(rf'(bandh?|close|quit|{_BAND_HI})')}",
     re.I)
-# "leave Word open", "keep it unsaved", "khula rehne do": today's words against a taught "save it and close Word"
-LEAVE_IT = re.compile(rf"\b(leave|keep)\b[^.\n]{{0,40}}\b(open|unsaved|running|as (it )?is)\b|\bunsaved\b"
-                      rf"|\bskip\s+(the\s+)?sav(e|ing)\b|\bkhul[aie]\b|{_START}खुल[ाीे]{_END}"
-                      rf"|\b(no|without)\s+(sav(e|ing)|clos(e|ing))\b", re.I)
+# "leave Word open", "khula rehne do", "keep it unsaved": today's words against a taught "save it and close Word".
+# Not "the file that is open" (khuli hai), nor "keep the title short, then open ...".
+LEAVE_OPEN = re.compile(rf"\b(leave|keep)\b((?!\b(then|and|but|aur|phir)\b)[^.,;\n]){{0,40}}\b(open|running)\b"
+                        rf"|\b(no|without)\s+clos(e|ing)\b"
+                        rf"|{_START}(khul[aie]|खुल[ाीे])\s+((hi|hee|ही)\s+)?(r[ea]h?n[ea]|rakh|chh?o[dr]|रहने|रख|छोड)", re.I)
+LEAVE_UNSAVED = re.compile(r"\bunsaved\b|\bskip\s+(the\s+)?sav(e|ing)\b|\b(no|without)\s+sav(e|ing)\b", re.I)
 # the command, not a description ("the minimized one", "minimize wala")
 WANTS_MINIMIZE = re.compile(rf"(\bminimi[sz]e|मिनिमाइज){_END}(?!\s+(wal|वाल))|\bhide\b", re.I)
 # "close this tab", "yeh tab band karo" — but not "close Notepad and open a new tab"

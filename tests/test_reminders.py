@@ -16,7 +16,8 @@ WED = datetime(2026, 12, 30, 15, 0)  # a Wednesday
 @pytest.mark.parametrize("day, hhmm, repeat, expected", [
     ("", "17:00", "", "2026-12-30 17:00"), ("today", "17:00", "", "2026-12-30 17:00"), ("", "09:00", "", "2026-12-31 09:00"),
     ("tomorrow", "9:05", "", "2026-12-31 09:05"), ("wednesday", "14:00", "", "2027-01-06 14:00"), ("wednesday", "16:00", "", "2026-12-30 16:00"),
-    ("monday", "09:00", "weekly", "2027-01-04 09:00"), ("2027-02-28", "10:00", "", "2027-02-28 10:00"), ("today", "09:00", "daily", "2026-12-31 09:00")])
+    ("monday", "09:00", "weekly", "2027-01-04 09:00"), ("2027-02-28", "10:00", "", "2027-02-28 10:00"), ("today", "09:00", "daily", "2026-12-31 09:00"),
+    ("today", "09:00", "weekly", "2027-01-06 09:00"), ("today", "09:00", "monthly", "2027-01-30 09:00"), ("2027-01-02", "09:00", "weekdays", "2027-01-04 09:00")])
 def test_the_date_is_worked_out_here(day, hhmm, repeat, expected):
     assert datetime.fromtimestamp(when(day, hhmm, 0, repeat, WED)).strftime("%Y-%m-%d %H:%M") == expected
 
@@ -189,3 +190,97 @@ def test_cards(tmp_path):
     assert "open the timesheet" in s._quiet_nudges
     cards.drop.emit("answer")
     assert not cards.cards and app is not None
+
+
+@pytest.mark.parametrize("said, window, yes", [
+    ("Teams", "ms-teams.exe\nMicrosoft Teams", True), ("Microsoft Teams", "ms-teams.exe", True), ("WhatsApp", "whatsapp.root.exe", True),
+    ("Visual Studio Code", "code.exe", True), ("Paint", "mspaint.exe", True), ("Terminal", "windowsterminal.exe", True),
+    ("Calculator", "applicationframehost.exe\nCalculator", True), ("Settings", "applicationframehost.exe\nSettings", True),
+    ("Calculator", "applicationframehost.exe\nSettings", False), ("Some Tool", "st.exe\nSome Tool", True), ("OBS", "obs64.exe", True),
+    ("WhatsApp", "chrome.exe\nGoogle Chrome", False)])
+def test_app_names_as_people_say_them(said, window, yes):
+    assert _is_app(said, window) is yes
+
+
+def test_store_apps_share_a_program(tmp_path):
+    s, shown = Reminders(tmp_path / "r.json"), []
+    s.add("x", app="Calculator")
+    windows = {1: "applicationframehost.exe\nSettings"}
+    sch = Scheduler(s, lambda r, n: shown.append(r.text), is_quiet=lambda: False, apps=lambda: dict(windows))
+
+    async def go():
+        await sch.tick()
+        windows[2] = "applicationframehost.exe\nCalculator"
+        await sch.tick()
+    asyncio.run(go())
+    assert shown == ["x"]
+
+
+def test_a_locked_file_is_never_written_over(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    p = tmp_path / "r.json"
+    Reminders(p).add("one", in_minutes=5)
+    real, locked = Path.read_text, [True]
+
+    def read(self, *a, **k):
+        if locked[0] and self == p:
+            raise PermissionError("in use")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", read)
+    s = Reminders(p)
+    with pytest.raises(OSError):
+        s.add("two", in_minutes=5)
+    assert s.all() == [] and not (tmp_path / "r.damaged").exists()
+    locked[0] = False
+    s.add("three", in_minutes=5)
+    assert {r.text for r in Reminders(p).all()} == {"one", "three"}
+    locked[0] = True
+    s = Reminders(p)
+    locked[0] = False
+    s.catch_up(time.time())
+    assert len(s.all()) == 2
+
+
+def test_an_answer_goes_to_the_card_that_came_last(tmp_path):
+    s = Reminders(tmp_path / "r.json")
+    bank = s.add("bank", in_minutes=1)
+    s.due(bank.at, set())
+    report = s.add("report", in_minutes=120, warn=[60])
+    soon = report.at - 3600
+    assert s.due(soon, set())[0][0] is report
+    assert s.snooze("", 10) is report and not report.snoozed and report.again
+    report.again = soon + 5
+    assert s.due(soon + 6, set())[0][1].startswith("due ") and s.dismiss("") is report
+    assert {r.text for r in s.all()} == {"bank", "report"}
+    assert s.due(report.at, set())[-1][0] is report, "the deadline itself still comes"
+    bank.at = time.time() - 5
+    s.dismiss(bank.id)
+    assert [r.text for r in s.all()] == ["report"]
+
+
+def test_dismissing_a_snoozed_one_ends_it(tmp_path):
+    s = Reminders(tmp_path / "r.json")
+    r = s.add("call", in_minutes=1)
+    s.due(r.at, set())
+    r.at = time.time() - 5
+    s.snooze("", 10)
+    s.dismiss(r.id)
+    assert s.all() == []
+    app = s.add("x", app="Excel")
+    s.dismiss(app.id)
+    assert s.all() == [app], "it hasn't come up yet"
+
+
+def test_a_clock_change_does_not_move_it_for_good():
+    at = lambda *a: datetime(*a).timestamp()  # noqa: E731
+    assert following(at(2027, 3, 14, 3, 30), "daily", 14, at(2027, 3, 14, 4), "02:30") == at(2027, 3, 15, 2, 30)
+
+
+def test_no_suggestion_from_a_line_without_its_words(tmp_path):
+    m, now = Memory(tmp_path), datetime.now().replace(hour=15, minute=0)
+    for week in (1, 2, 3):
+        m._add("task", {"text": "write (text) to Mum", "outcome": "done", "at": (now - timedelta(days=7 * week)).timestamp()})
+    s = Reminders(tmp_path / "r.json", m)
+    s.nudges = True
+    assert s.suggestion(now) == ""

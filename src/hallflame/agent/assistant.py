@@ -17,6 +17,7 @@ from hallflame.agent.core import Agent
 from hallflame.agent.exact import exact_in_task, exact_text
 from hallflame.agent.memory import Memory, is_secret
 from hallflame.agent.planner import Planner
+from hallflame.agent.reminders import clock, known_app
 from hallflame.agent.tools import INSTANT_TOOLS
 from hallflame.agent.skills import SkillStore, hints_from
 from hallflame.agent.workflows import Recorder, Store, replay
@@ -119,7 +120,22 @@ def _said_by_user(steps: str, recent: str, old=None) -> bool:
         old = None
     known = intent.clean(recent + ("\n" + old.steps if old is not None else ""))
     steps = intent.clean(steps)
-    return not recent.strip() or all(p.search(known) for p in (intent.WANTS_SAVE, intent.WANTS_CLOSE) if p.search(steps))
+
+    def said(wants, no) -> bool:  # the latest line about it decides: "yes, but don't save" is a no
+        line = next((x for x in reversed(known.splitlines()) if wants.search(x) or no.search(x)), "")
+        return bool(wants.search(line)) and not no.search(line)
+
+    return not recent.strip() or all(said(wants, no) for wants, no in (
+        (intent.WANTS_SAVE, intent.NO_SAVE), (intent.WANTS_CLOSE, intent.NO_CLOSE)) if wants.search(steps) and not no.search(steps))
+
+
+_YES = re.compile(r"^\W*(yes|yeah|yep|sure|ok(ay)?|please do|haa?n?|ji|theek|thik|हाँ|हां|जी|ठीक)(?![\w\u0900-\u097f])", re.I)
+
+
+def _said_yes(recent: str) -> bool:
+    last = recent.strip().splitlines()[-1:] or [""]
+    words = intent.clean(last[0])
+    return _YES.search(words) is not None and not intent.NO_SAVE.search(words) and not intent.NO_CLOSE.search(words)
 
 
 def _own_rules(own: str, full: str, tool: str, args: dict) -> str:
@@ -162,6 +178,7 @@ class Assistant:
         self.look_after: Callable[[], Awaitable[str]] | None = None
         self.shown = lambda: None      # the snapshot whose numbered list the voice model last saw
         self.user_words = ""           # what the user actually typed/said (keeps dictated text exact)
+        self._asked_grant = ("", "")   # (skill, what they had said): asked whether it may save and close
         self.stops = 0                 # how often the user said "stop" (a request started before it must not run)
         self.active = 0                # tool calls being handled right now (the screen feed stays out of the way)
 
@@ -210,7 +227,7 @@ class Assistant:
             elif name in ("set_reminder", "list_reminders", "answer_reminder", "cancel_reminder"):
                 await reply(self._reminder_tool(name, args))
             elif name in ("remember", "recall", "forget_memory"):
-                await reply(await self._memory_tool(name, args, recent))
+                await reply(await self._memory_tool(name, args, recent, stops))
             elif name in INSTANT_TOOLS:
                 await reply(await self._shown_instant(name, args, heard, recent, cancelled, stops))
             else:
@@ -317,7 +334,9 @@ class Assistant:
                     in_minutes=float(args.get("in_minutes") or 0), repeat=str(args.get("repeat") or ""),
                     app=str(args.get("when_app_opens") or ""), task=str(args.get("task") or ""),
                     urgent=args.get("urgent") is True, warn=warn if isinstance(warn, list) else [warn])
-                return f"set [{r.id}]: {r.describe()}. Confirm in one short sentence with the day and time"
+                unknown = (f". No app called '{r.app}' was found on this PC: say so and ask for its exact name"
+                           if r.app and not known_app(r.app) else "")
+                return f"set [{r.id}]: {r.describe()}{unknown}. Confirm in one short sentence with the day and time"
             if name == "list_reminders":
                 known = self.reminders.all()
                 return "\n".join(f"[{r.id}] {r.describe()}" for r in known) if known else "no reminders"
@@ -333,7 +352,11 @@ class Assistant:
             if r is None:
                 return "no reminder is showing right now; call list_reminders if they mean another one"
             self.on_reminder_answered(r.id)
-            return r.describe() if snooze else f"dismissed: {r.text}"
+            if snooze:
+                return f"{r.text}: shows again at {clock(r.again)}, due {clock(r.at)}" if r.again else r.describe()
+            if not r.repeat and self.reminders.get(r.id):
+                return f"put away for now, but it still comes: {r.describe()}. If they don't want it at all: cancel_reminder [{r.id}]"
+            return f"dismissed: {r.text}"
         except (ValueError, TypeError) as exc:
             return f"error: {exc}"
         except OSError as exc:
@@ -357,7 +380,7 @@ class Assistant:
                   or private.named_in(f"{request} {why} {steps}"))
         self.memory.add_task(request, outcome, app=app, why=why.strip() if outcome == "failed" else "", steps=steps,
                              seconds=time.monotonic() - t0, profile=profile, private=hidden,
-                             found=found.text if found else "",
+                             found=(found.text + (f" ({found.note})" if found.note else "")) if found else "",
                              sources=tuple(dict.fromkeys(s for s, _u in found.sources)) if found else ())
 
     async def _logged(self, request: str, work: Awaitable[str], looked_up: bool = False) -> str:
@@ -497,7 +520,7 @@ class Assistant:
         log.info("using a skill: %s", logsafe.text(found.name))
         return await self._logged(task, self.planner.run(task, mode=mode, heard=heard, skill=found))
 
-    async def _memory_tool(self, name: str, args: dict, recent: str = "") -> str:
+    async def _memory_tool(self, name: str, args: dict, recent: str = "", stops: int | None = None) -> str:
         if self.memory is None:
             return "error: memory isn't available"
         try:
@@ -511,6 +534,9 @@ class Assistant:
                 log.info("remembered a %s [%s]", e["kind"], e["id"])
                 return f"saved [{e['id']}] {e['kind']}: {e['text']}"
             if args.get("everything") is True:
+                await self._replace_running("a confirmation")  # (the card clears `cancel`: a stopped task must be gone)
+                if stops is not None and self._stop_count() != stops:
+                    return "cancelled: the user said stop"
                 if not await self.agent.confirm("delete everything hallflame remembers (facts, preferences, history)"):
                     return "nothing deleted: the user didn't allow it on the card"
                 self.memory.forget_everything()
@@ -545,20 +571,29 @@ class Assistant:
             if is_secret("\n".join([steps, wanted, *map(str, words)])):
                 return ("error: not saved: passwords, PINs and codes are never kept. Tell the user, and save the steps "
                         "without it if they agree")
-            hints = ""
+            hints, own = "", recent
             if args.get("from_last_task") is True:
-                if self.recorder.last_success is None:
+                last = self.recorder.last_success
+                if last is None:
                     return "error: no finished task to learn from yet; ask the user to describe the steps"
-                hints = hints_from(self.recorder.last_success)
+                hints = hints_from(last)
+                own = f"{last.rules or last.task}\n{recent}"  # what that task was allowed, they asked for then
             try:
                 old = self.skills.get(wanted)
-                skill, changed = self.skills.save(wanted, [when] if isinstance(when, str) else list(when), steps, hints,
-                                                  _said_by_user(steps, recent, old))
+                asked, self._asked_grant = self._asked_grant, ("", "")
+                agreed = asked[0] == wanted.lower() and recent.strip() != asked[1] and _said_yes(recent)
+                trusted = agreed or not recent.strip() or _said_by_user(steps, own, old)
+                skill, changed = self.skills.save(wanted, [when] if isinstance(when, str) else list(when), steps, hints, trusted)
             except OSError as exc:
                 return f"error: couldn't save the skill: {exc}"
             log.info("skill %s %s", logsafe.text(skill.name), "changed" if changed else "learned")
+            note = ""
+            if not skill.trusted and not _said_by_user(skill.steps, "-"):
+                self._asked_grant = (wanted.lower(), recent.strip())
+                note = ("\nIts steps save or close something, but the user's words didn't say so: that part is blocked for now. "
+                        "Ask them if it may; if they say yes, call learn_skill again with the same name and steps.")
             return (f"{'changed' if changed else 'learned'} the skill '{skill.name}'. Use it from now on: do_task with "
-                    f"skill='{skill.name}'. Tell the user in one short sentence what it does now:\n{skill.steps}")
+                    f"skill='{skill.name}'. Tell the user in one short sentence what it does now:\n{skill.steps}{note}")
         skill = self.skills.forget(wanted) if name == "forget_skill" else self.skills.get(wanted)
         if skill is None:
             return f"no skill called '{wanted}'. " + self._skill_tool("list_skills", {})

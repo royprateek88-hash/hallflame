@@ -47,6 +47,10 @@ def matching(process: str, title: str) -> str | None:
     return None
 
 
+# words that say nothing about which app is meant ("Google Pay", "HDFC Bank")
+_GENERIC = {"root", "desktop", "client", "google", "microsoft", "windows", "apple", "adobe", "bank", "mail", "chat", "store",
+            "mobile", "online", "personal", "manager", "office", "notes", "note", "files", "file", "photos", "work", "home",
+            "team", "project", "browser", "player", "studio", "secure", "account", "wallet", "money", "video", "music", "book"}
 _ALSO = {"olk": "outlook", "winword": "word", "ms-teams": "teams", "msteams": "teams"}
 
 
@@ -55,7 +59,7 @@ def named_in(text: str) -> bool:
     text = text.lower()
     for name in _names:
         stem = name.lower().removesuffix(".exe")
-        for n in {stem, _ALSO.get(stem, stem), *(w for w in re.split(r"[\W_]+", stem) if len(w) > 3 and w not in ("root", "desktop", "client"))}:
+        for n in {stem, _ALSO.get(stem, stem), *(w for w in re.split(r"[\W_]+", stem) if len(w) > 3 and w not in _GENERIC)}:
             if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text):
                 return True
     return False

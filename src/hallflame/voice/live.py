@@ -617,7 +617,9 @@ class LiveVoice:
                 args = dict(fc.args or {})
                 log.info("tool call %s: %s %s", fc.id, fc.name, logsafe.args(args))
                 # Without a transcript for this turn yet, user_words are your PREVIOUS words: don't use them.
-                heard, recent = self.assistant.user_words if self._has_words else "", self._recent_words()
+                heard = self.assistant.user_words if self._has_words else ""
+                # Something to keep may build on what was said before it ("...and my brother's is 6 June").
+                recent = self._recent_words(everything=fc.name in NOT_COMMANDS)
                 self._call_since_words = True
                 if fc.name in NOT_COMMANDS and (words := self._last_words()):
                     self._no_command.append(words)
@@ -675,11 +677,11 @@ class LiveVoice:
             self._said.append((time.monotonic(), self._heard.strip()))
         self._heard = ""
 
-    def _recent_words(self, max_age: float = 90.0) -> str:
+    def _recent_words(self, max_age: float = 90.0, everything: bool = False) -> str:
         """The user's last few utterances (a request can span turns), one per line, oldest first."""
         now = time.monotonic()
         # "when I say invoice, save it and close Excel" was teaching: it allows nothing in the commands after it
-        taught = getattr(self, "_no_command", ())
+        taught = () if everything else getattr(self, "_no_command", ())
         parts = [t for at, t in self._said if now - at < max_age
                  and not any(t.startswith(x) or x.startswith(t) for x in taught)]
         if self._heard.strip():
