@@ -180,7 +180,7 @@ packaging/     PyInstaller build
 - ✅ **Acknowledgement glow.** Orange sweep on a received request, soft glow while working, red on errors, amber for approvals.
 - ✅ **Network indicator.** Amber when slow, red when offline or reconnecting.
 - ✅ **Softer glass.** hallflame's own frosted glass: warm white, rounder (16 px) corners, a smaller notch. The pill is hidden from screenshots, recordings and screen sharing.
-- **Soul.** One place for hallflame's emotion and personality spec (tone, temperament, how it reacts).
+- ✅ **Soul and Skills.** Personality in one file, and tasks you teach by voice (on the `v2` branch, not in a release yet).
 - **Memory.** Remembers your preferences, past tasks, everything you teach it, past conversations, and anything you ask it to remember. Stored locally, and you can view and delete it.
 - **Reminders and proactive notifications.** Time-, repeat- and app-triggered reminders, deadline warnings, and opt-in nudges based on your habits. A nudge always asks; it never acts on its own.
 - **Live research through the browser.** Current facts (hours, prices, locations, availability) and multi-step research in your real Chrome, with sources and an "as of" time on every answer.
