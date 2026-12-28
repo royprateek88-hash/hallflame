@@ -147,7 +147,7 @@ def main() -> None:
     from hallflame.agent.core import Agent
     from hallflame.agent.planner import Planner
     from hallflame.agent.workflows import Recorder, Store
-    from hallflame.overlay.drawings import DrawLayer
+    from hallflame.overlay.drawings import DrawLayer, system_pointer
     from hallflame.overlay.window import Overlay
     from hallflame.safety.takeover import TakeoverWatcher
     from hallflame.voice.live import LiveVoice
@@ -163,13 +163,16 @@ def main() -> None:
         pending["approval"] = fut
         awaiting_user.set()
         overlay.approval_requested.emit(reason)
-        drawings.companion_changed.emit("approval", "")  # amber halo
+        if agent.task_running:
+            voice.ask_for_ok(reason)
+        drawings.companion_changed.emit("approval", "")  # amber shard
         answer = None
         try:
             answer = await race_approval(fut, lambda: agent.cancel.is_set() or agent.stopped.is_set())
             return bool(answer)
         finally:
             awaiting_user.clear()
+            voice.recovered()  # answered: no need to ask out loud any more
             if pending.get("approval") is fut:
                 pending.pop("approval")
             overlay.approval_cancelled.emit()  # no-op if the click already closed it
@@ -182,7 +185,13 @@ def main() -> None:
             drawings.companion_changed.emit("working" if ok else "idle", "")
             loop.call_soon_threadsafe(fut.set_result, ok)
 
-    drawings = DrawLayer()
+    from hallflame.executor import syscursor
+
+    syscursor.restore(only_if_left=True)  # a crash that also took the guard down left the shard on
+    if settings.shard_cursor:
+        syscursor.start_guard()
+    drawings = DrawLayer(system_pointer() if settings.shard_cursor else None)
+    app.aboutToQuit.connect(drawings.restore_pointer)
 
     def status(text: str) -> None:
         overlay.status_changed.emit(text)
@@ -196,7 +205,7 @@ def main() -> None:
         on_task_state(s, agent, watcher)
         overlay.state_changed.emit(s)
         drawings.glow_changed.emit(s == "working")  # edge glow while hallflame is in control
-        # the halo on your pointer: Working while driving, Done when the task lands
+        # your pointer as the shard: Working while driving, Done when the task lands
         drawings.companion_changed.emit("working" if s == "working" else "idle", "")
 
     agent = Agent(ask_approval, status, speed=settings.speed, draw=drawings.shapes_changed.emit,
@@ -212,8 +221,11 @@ def main() -> None:
         if on == acting.is_set():
             return
         acting.set() if on else acting.clear()
+        if on:
+            agent.trouble = ""
         overlay.acting_changed.emit(on, outcome)
-        drawings.companion_changed.emit("working" if on else (outcome or "off"), "")
+        drawings.companion_changed.emit("working" if on else (outcome or "off"),
+                                        agent.trouble if outcome == "error" else "")
 
     assistant.on_busy = on_busy
     voice = LiveVoice(
@@ -225,6 +237,16 @@ def main() -> None:
         on_bad_key=lambda: overlay.change_key_requested.emit(True),
         on_ack=lambda kind: overlay.ack_changed.emit(kind),            # outline sweep: "got it"
         on_net=lambda state, detail: overlay.net_changed.emit(state, detail))  # network icon
+
+    def trouble(label: str, why: str) -> None:
+        """A step of a task didn't work: the chip says what, the voice says why (an instant command's error goes
+        straight back to the voice model, which explains it itself)."""
+        if agent.task_running:
+            drawings.companion_changed.emit("trouble", label)
+            voice.explain(label, why)
+
+    agent.on_trouble = trouble
+    agent.on_recovered = voice.recovered
 
     def takeover(why: str) -> None:
         agent.paused.clear()
@@ -300,7 +322,7 @@ def main() -> None:
         logging.info("paused: the user moved the mouse")
         agent.user_paused()
         overlay.paused_changed.emit(True)
-        drawings.companion_changed.emit("paused", "")  # hides the halo: you have the mouse
+        drawings.companion_changed.emit("paused", "")  # your own pointer back: you have the mouse
         status("Paused — you have the mouse")
 
     def unpause() -> None:
@@ -333,6 +355,7 @@ def main() -> None:
 
     threading.Thread(target=run_loop, daemon=True, name="live").start()
     code = app.exec()
+    drawings.restore_pointer()
     watcher.stop()
     sys.exit(code)
 

@@ -55,6 +55,11 @@ class Agent:
         self._on_steps = on_steps or (lambda _s: None)
         self._task_running = False
         self.steps: list[str] = []  # human-readable log of this task's actions (shown in the bar)
+        # Something didn't work, in the words the pointer's chip shows + the reason (the voice explains it), and
+        # the next action that did work.
+        self.on_trouble: Callable[[str, str], None] = lambda _label, _why: None
+        self.on_recovered: Callable[[], None] = lambda: None
+        self.trouble = ""  # that label for the last action ("" = it worked)
         self._draw = draw or (lambda _shapes: None)
         self.speed = speed
         self.mode = "do"  # "do" = act; "guide" = show the user where to click, they act
@@ -231,6 +236,17 @@ class Agent:
     # ------------------------------------------------------------------ act
 
     async def call(self, name: str, args: dict) -> str:
+        """Do one action; what went wrong, if anything, is shown and explained."""
+        result = await self._call(name, args)
+        self.trouble = _trouble(name, args, result)
+        if self.trouble:
+            self.on_trouble(self.trouble, result.split(":", 1)[-1].strip())
+        elif name not in GUIDE_TOOLS and name != "wait" and not result.startswith(
+                ("error", "warning", "denied", "blocked", "cancelled", "stopped", "paused")):
+            self.on_recovered()
+        return result
+
+    async def _call(self, name: str, args: dict) -> str:
         if (paused := await self.wait_while_paused()) >= 0.5:
             log.info("held %s for %.1fs while the user had the mouse", name, paused)
         if (b := self.blocked()):
@@ -576,6 +592,29 @@ def _dispatch(name: str, args: dict, snapshot, shot, cancel=None) -> str:
     if (spec := system.BY_NAME.get(name)) is not None:
         return spec["fn"](**{k: a[k] for k in spec["parameters"] if k in a})
     return f"error: unknown tool {name}"
+
+
+# errors only the planner cares about: it asked for something odd and simply asks again
+_INTERNAL = ("error: guide mode", "error: bad arguments", "error: unknown", "error: no element [", "error: no screenshot")
+
+
+def _trouble(name: str, args: dict, result: str) -> str:
+    """The few words that say what didn't work ("" = it did, or it isn't worth telling)."""
+    if not result.startswith("error") or result.startswith(_INTERNAL):
+        return ""
+    if name in ("click", "click_at", "click_named"):
+        return "Click didn't work"
+    if name in ("type_into", "type_text", "type_named"):
+        return "Couldn't type"
+    if name == "scroll":
+        return "Couldn't scroll"
+    if name.startswith("open_"):
+        return "Couldn't open it"
+    if name == "focus_window":
+        return "Couldn't switch"
+    if name == "close_window":
+        return "Couldn't close it"
+    return "Didn't work"
 
 
 def _describe(name: str, args: dict, target: str) -> str:

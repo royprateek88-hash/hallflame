@@ -121,6 +121,7 @@ class Settings:
     talk: str = "silent"  # "silent" (default: only questions + failures) | "brief" | "chatty"
     echo_guard: bool = True  # mute the mic while hallflame is speaking
     screen_feed: bool = True  # stream the active window to the voice model (Skydive-style)
+    shard_cursor: bool = True  # the mouse pointer becomes hallflame's shard while it drives
     private_apps: tuple[str, ...] = private.DEFAULT  # apps hallflame never looks at
     start_muted: bool = False  # start with the microphone off (Ctrl+Alt+Space / the mic button turns it on)
 
@@ -159,6 +160,7 @@ class Settings:
             talk=_choice("HALLFLAME_TALK", "silent", ("silent", "brief", "chatty")),
             echo_guard=_flag("HALLFLAME_ECHO_GUARD", True),
             screen_feed=_flag("HALLFLAME_SCREEN_FEED", True),
+            shard_cursor=_flag("HALLFLAME_SHARD_CURSOR", True),
             private_apps=_names("HALLFLAME_PRIVATE_APPS", private.DEFAULT),
             start_muted=_flag("HALLFLAME_START_MUTED", False),
             planner_provider=_choice("HALLFLAME_PLANNER", "auto",

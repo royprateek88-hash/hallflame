@@ -40,6 +40,9 @@ SCREEN_LIST = "Screen now (numbers for click_mark)"  # (screenfeed.look_now)
 UPDATE_MAX_AGE = 180.0   # s: task results older than this aren't replayed after a reconnect
 THINK_AFTER = 0.7        # s after your last words without an answer: the pill says "Thinking"
 THINK_MAX = 10.0         # ...until this long (it was only noise, or the answer isn't coming)
+EXPLAIN_AFTER = 1.5      # s a problem in a task must last before it's said out loud (most fix themselves at once)
+EXPLAIN_GAP = 8.0        # s between two such sentences, at least
+EXPLAIN_MAX = 4          # per task
 REPEAT_WINDOW = 2.5      # s: re-issuing a call the server cancelled after it ran gets "already done"
 TURN_MAX = 30.0          # s: a model turn with no end in sight stops blocking the screen feed
 INLINE_TOOLS = {"stop_task", "add_to_task"}  # only set flags: never queue them behind a running command
@@ -116,6 +119,9 @@ class LiveVoice:
         self._call_since_words = False
         self._unworded = False      # a call came before its words: the next transcript belongs to it
         self._typed_pending = False  # you typed while a reply was running: its end must not clear your words
+        self._long: tuple | None = None         # (session, call) of the task running now, to speak during it
+        self._explaining: asyncio.Task | None = None  # a sentence about a problem, about to be sent
+        self._explained: list[tuple[float, str]] = []  # what was said during this task
         self._running_call = ""     # id of the instant command running right now
         self._quiet_until = 0.0     # a task's answer just went out: let the model start on it before updates
         self._starting_long = False  # a do_task / run_workflow is being started right now
@@ -275,6 +281,9 @@ class LiveVoice:
                 self._redone[key] = (time.monotonic(), prev[1])  # this copy may be cancelled and re-issued too
                 await reply(f"already done: {prev[1][0]} (it ran before that call was cancelled). Don't repeat it.")
                 return
+        if fc.name in LONG_TOOLS:
+            self.recovered()
+            self._long, self._explained = (session, fc), []
         await self.assistant.handle(fc.name, args, reply, heard=heard, recent=recent,
                                     cancelled=lambda: fc.id in self._cancelled)
 
@@ -295,6 +304,54 @@ class LiveVoice:
         if first and words and not first <= words:
             return True  # other words, so another request
         return bool(words) and 2 * len(words & new) >= len(words)
+
+    # ------------------------------------------------------------------ problems during a task, out loud
+
+    def explain(self, label: str, why: str) -> None:
+        """A step of the running task failed. If it isn't solved in a moment, say what and why."""
+        self._say_soon(label + why, EXPLAIN_AFTER, (
+            f"a step didn't work: {label.lower()} ({why[:200]}). hallflame is still on the task and looking for "
+            "another way. Tell the user in ONE short sentence what isn't working and why, in plain words"))
+
+    def ask_for_ok(self, reason: str) -> None:
+        self._say_soon("ok" + reason, 0.4, (
+            f"hallflame needs the user's OK for: {reason}. Allow and Deny are on the pill at the top of the screen. "
+            "Ask them in ONE short sentence to click one; you can't answer it for them"))
+
+    def recovered(self) -> None:
+        """The next step worked (or the question was answered): nothing left to explain."""
+        if self._explaining is not None:
+            self._explaining.cancel()
+            self._explaining = None
+
+    def _say_soon(self, key: str, after: float, what: str) -> None:
+        now = time.monotonic()
+        if (self._long is None or self._explaining is not None or len(self._explained) >= EXPLAIN_MAX
+                or any(k == key for _t, k in self._explained)
+                or self._explained and now - self._explained[-1][0] < EXPLAIN_GAP and not key.startswith("ok")):
+            return
+        self._explaining = asyncio.create_task(self._say(key, after, what))
+
+    async def _say(self, key: str, after: float, what: str) -> None:
+        await asyncio.sleep(after)
+        self._explaining = None  # from here it's being sent: too late to take back
+        if self._long is None:
+            return
+        session, fc = self._long
+        if not self.non_blocking or session is not self._session or fc.id in self._cancelled:
+            return
+        self._explained.append((time.monotonic(), key))
+        # A partial answer to the running call. A normal message would do too, but then the model never spoke
+        # the task's final result (tested live).
+        text = (f"(update from hallflame, not the user) {what}, in the language they've been speaking. "
+                "Don't call any tool and don't say it's finished.")
+        try:
+            await session.send_tool_response(function_responses=[types.FunctionResponse(
+                id=fc.id, name=fc.name, response={"update": text}, will_continue=True,
+                scheduling=types.FunctionResponseScheduling.WHEN_IDLE)])
+            log.info("told the voice model: %s", what[:160])
+        except Exception as exc:  # noqa: BLE001 - only a remark: the task goes on
+            log.warning("couldn't explain a problem (%s)", exc)
 
     def _last_words(self) -> str:
         return self._heard.strip() or (self._said[-1][1] if self._said else "")
@@ -514,6 +571,9 @@ class LiveVoice:
         async def reply(result: str) -> None:
             current = self._session
             self._pending_calls.discard(fc.id)
+            if self._long is not None and self._long[1] is fc:  # the outcome says it all from here
+                self.recovered()
+                self._long = None
             ran = not long_running and not result.startswith(NOT_RUN)
             if fc.id in self._cancelled:
                 self._cancelled.discard(fc.id)

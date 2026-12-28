@@ -1,27 +1,30 @@
-"""hallflame's mark on your cursor: a coloured halo around the real pointer, and one word next to it.
+"""hallflame's shard: the crystal arrowhead your mouse pointer turns into while hallflame drives.
 
-There is no second cursor. Windows always draws its own pointer on top of everything, so an arrow of our own
-under it looked like a doubled, broken cursor; a ring around it works with every pointer shape (arrow, text
-beam, hand). The arrow below is only for guide mode, where it points at a spot your pointer isn't at.
+It isn't drawn over the pointer, it IS the pointer (executor/syscursor.py sets it as Windows' own cursor), so
+there's never a second one. One word sits next to it (Clicking, Typing…). The arrow below is only for guide
+mode, where it points at a spot your pointer isn't at.
 
 Orange = working, amber = needs you, green = done, red = didn't work, grey = stopped.
 """
 
 from __future__ import annotations
 
-import math
-
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QPainter, QPainterPath, QPen, QPolygonF,
-                           QRadialGradient)
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPolygonF
 
 COLORS = {"working": (255, 112, 24), "approval": (232, 144, 8), "done": (22, 163, 74), "error": (225, 48, 72),
           "stopped": (113, 113, 122)}
 WORDS = {"working": "Working", "approval": "Your OK?", "done": "Done", "error": "Didn't work", "stopped": "Stopped"}
-RADIUS = 19.0            # halo radius, logical px
-CENTER = (4.0, 7.0)      # the middle of a Windows arrow, from its tip
+# state -> facet colours (top, right, base, left)
+FACETS = {"working": ((255, 196, 64), (255, 116, 26), (232, 52, 96), (255, 150, 80)),
+          "approval": ((255, 226, 130), (246, 172, 10), (212, 134, 0), (255, 206, 90)),
+          "done": ((150, 226, 150), (34, 170, 84), (12, 124, 72), (92, 202, 122)),
+          "error": ((255, 156, 170), (228, 54, 84), (182, 22, 58), (255, 112, 138)),
+          "stopped": ((228, 228, 233), (150, 150, 162), (108, 108, 120), (194, 194, 204))}
+SHARD = ((22.0, 10.0), (16.0, 27.0), (4.0, 22.0), (11.0, 14.0))  # right, base, left, where the facets meet
+CENTER = (8.0, 12.0)     # the middle of the pointer, from its tip
 CHIP_H = 22.0
-CHIP_AT = (28.0, 18.0)   # the chip's corner, from the tip
+CHIP_AT = (22.0, 28.0)   # the chip's corner, from the tip
 ARROW = ((0.0, 0.0), (27.0, 10.5), (15.2, 15.2), (10.5, 27.0))
 
 
@@ -37,47 +40,49 @@ def ui_font(px: int) -> QFont:
     return font
 
 
-def paint_halo(p: QPainter, tip: QPointF, state: str = "working", t: float = 0.0, alpha: float = 1.0,
-               age: float = 1.0) -> None:
-    """The ring around the pointer whose hotspot is at `tip`. `age` = seconds since this state began."""
-    if alpha <= 0:
-        return
-    rgb = COLORS.get(state, COLORS["working"])
-    c = QPointF(tip.x() + CENTER[0], tip.y() + CENTER[1])
-    grow = 1 - (1 - min(1.0, age / 0.22)) ** 3  # it opens up rather than popping in
-    r = RADIUS * (0.55 + 0.45 * grow)
-    alpha *= grow
+def paint_shard(p: QPainter, tip: QPointF, state: str = "working", scale: float = 1.0) -> None:
+    """The crystal arrowhead, its point at `tip`: four flat facets meeting at a bright spark."""
+    k = scale
+    right, base, left, mid = (QPointF(x * k, y * k) for x, y in SHARD)
+    corners = [QPointF(0, 0), right, base, left]
+    outline = QPainterPath()
+    outline.addPolygon(QPolygonF(corners))
+    outline.closeSubpath()
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
-    glow = QRadialGradient(c, r * 1.6)
-    glow.setColorAt(0.0, _rgba(rgb, 0.36 * alpha))
-    glow.setColorAt(0.62, _rgba(rgb, 0.16 * alpha))
-    glow.setColorAt(1.0, _rgba(rgb, 0.0))
-    p.setPen(Qt.NoPen)
-    p.setBrush(glow)
-    p.drawEllipse(c, r * 1.6, r * 1.6)
+    p.translate(tip)
+
+    def stroke(color: QColor, width: float, dy: float = 0.0) -> None:
+        p.setPen(QPen(color, width * k, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPath(outline.translated(0, dy * k))
+
     p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(QColor(255, 255, 255, round(205 * alpha)), 4.6))  # a light rim: readable on any page
-    p.drawEllipse(c, r, r)
-    if state == "working":  # a light runs around the ring
-        p.setPen(QPen(_rgba(rgb, 0.34 * alpha), 2.6))
-        p.drawEllipse(c, r, r)
-        sweep = QConicalGradient(c, -(t * 300) % 360)
-        sweep.setColorAt(0.0, _rgba(rgb, alpha))
-        sweep.setColorAt(0.5, _rgba(rgb, 0.0))
-        sweep.setColorAt(0.999, _rgba(rgb, 0.0))
-        sweep.setColorAt(1.0, _rgba(rgb, alpha))
-        p.setPen(QPen(QBrush(sweep), 2.8))
-        p.drawEllipse(c, r, r)
-    else:
-        pulse = 0.72 + 0.28 * math.cos(t * 4.2) if state == "approval" else 1.0
-        p.setPen(QPen(_rgba(rgb, alpha * pulse), 2.8))
-        p.drawEllipse(c, r, r)
-        if state == "done" and age < 0.55:  # landed: one ring spreads out
-            k = age / 0.55
-            p.setPen(QPen(_rgba(rgb, 0.55 * (1 - k) * alpha), 2))
-            p.drawEllipse(c, r + 12 * k, r + 12 * k)
+    for width in (5.4, 4.2, 3.2):
+        stroke(QColor(40, 10, 0, 26), width, dy=0.8)  # soft shadow
+    p.setBrush(QColor(255, 255, 255))
+    stroke(QColor(255, 255, 255), 2.4)  # a light rim: it stands out on any page
+    p.setPen(Qt.NoPen)
+    p.setBrush(_rgba(FACETS.get(state, FACETS["working"])[1], 1.0))
+    p.drawPath(outline)  # (under the facets, so no white hairlines show between them)
+    for a, b, rgb in zip(corners, corners[1:] + corners[:1], FACETS.get(state, FACETS["working"])):
+        p.setBrush(_rgba(rgb, 1.0))
+        p.drawPolygon(QPolygonF([a, b, mid]))
+    p.setBrush(QColor(255, 251, 232))
+    p.drawEllipse(mid, 2.1 * k, 2.1 * k)
     p.restore()
+
+
+def shard_pixels(state: str, base: int = 32) -> tuple[bytes, int, tuple[int, int]]:
+    """The shard as a mouse pointer: BGRA pixels, side in px, hotspot. `base` = Windows' pointer size setting."""
+    size = round(base * 1.25)
+    scale = base / 32 * 1.05
+    pad = round(3 * scale)  # room for the rim around the point
+    img = QImage(size, size, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    paint_shard(p, QPointF(pad, pad), state, scale)
+    p.end()
+    return bytes(img.constBits())[:size * size * 4], size, (pad, pad)
 
 
 def chip_rect(p: QPainter, tip: QPointF, word: str, bounds: QRectF | None = None) -> QRectF:

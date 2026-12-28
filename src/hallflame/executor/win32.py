@@ -570,7 +570,13 @@ def _mouse(flags: int, data: int = 0) -> INPUT:
                                                              flags, 0, 0)))
 
 
+gliding = False                     # hallflame is flying the pointer right now
+last_set: tuple[int, int] | None = None  # where hallflame last put it: anywhere else, the user moved it
+
+
 def move_to(x: int, y: int) -> None:
+    global last_set
+    last_set = (int(x), int(y))
     user32.SetCursorPos(int(x), int(y))
 
 
@@ -581,15 +587,25 @@ def cursor_pos() -> tuple[int, int]:
 
 
 GLIDE_HZ = 240                      # cursor updates per second (smooth on 60-240 Hz displays)
-on_cursor_move = None  # optional callback(x, y) — the shard companion rides the cursor
+on_cursor_move = None  # optional callback(x, y) — the comet tail follows the flight
+
 
 def glide_to(x: int, y: int, seconds: float | None = None, on_move=None) -> None:
+    global gliding
+    gliding = True
+    try:
+        _glide(x, y, seconds, on_move)
+    finally:
+        gliding = False
+
+
+def _glide(x: int, y: int, seconds: float | None = None, on_move=None) -> None:
     """Fly the real cursor to the target so you can see where hallflame is going.
 
     The path arcs up-screen (overlay/flight.py) with an ease-in-out
     cubic, time-based so the motion is fluid. Python 3.11+ sleeps on a high-resolution waitable timer,
     so a plain sleep to each frame's deadline is accurate enough — no spin-wait holding the GIL that the
-    overlay's paint thread needs during the flight. The shard's point rides the cursor the whole way.
+    overlay's paint thread needs during the flight. (The pointer itself is the shard meanwhile: syscursor.py.)
     """
     from hallflame.overlay.flight import Flight, ease_in_out_cubic
 

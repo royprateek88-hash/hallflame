@@ -1,4 +1,4 @@
-"""The app's own pill and pointer halo, drawn into README images (nothing is shown on screen).
+"""The app's own pill and shard pointer, drawn into README images (nothing is shown on screen).
 
 Using the real widgets keeps the pictures honest: change the UI, re-run make_header.py and make_states.py.
 """
@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF, QRegion
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
-from hallflame.overlay.cursor import paint_chip, paint_halo
+from hallflame.overlay.cursor import paint_chip, paint_shard
 from hallflame.overlay.window import Overlay
 
 app = QApplication.instance() or QApplication(sys.argv)
@@ -68,16 +68,11 @@ def place(p: QPainter, img: QImage, center: QPointF, scale: float = 1.0) -> QRec
     return r
 
 
-def pointer(p: QPainter, tip: QPointF, state: str = "working", word: str = "", scale: float = 1.0,
-            t: float = 0.62) -> None:
-    """The Windows pointer with hallflame's halo and chip."""
+def pointer(p: QPainter, tip: QPointF, state: str = "working", word: str = "", scale: float = 1.0) -> None:
+    """The mouse pointer while hallflame has it: the shard, with its chip."""
     p.save()
     p.translate(tip)
     p.scale(scale, scale)
-    paint_halo(p, QPointF(0, 0), state, t=t, age=1.0)
     paint_chip(p, QPointF(0, 0), state, word)
-    pts = ((0, 0), (0, 17), (4, 13.2), (6.6, 19.4), (9.4, 18.2), (6.8, 12.2), (12, 12.2))
-    p.setPen(QPen(QColor(20, 20, 24), 1, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    p.setBrush(QColor(255, 255, 255))
-    p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+    paint_shard(p, QPointF(0, 0), state, 1.05)
     p.restore()

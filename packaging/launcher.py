@@ -2,8 +2,6 @@
 
 import sys
 
-from hallflame.__main__ import main
-
 
 def selftest(path: str) -> None:
     """hallflame.exe --selftest out.txt: check the parts that can break only in a packaged build (COM
@@ -38,7 +36,13 @@ def selftest(path: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--selftest":
+    if len(sys.argv) == 3 and sys.argv[1] == "--cursor-guard":  # (first: it needs none of the big imports)
+        from hallflame.executor.syscursor import guard
+
+        guard(int(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--selftest":
         selftest(sys.argv[2])
     else:
+        from hallflame.__main__ import main
+
         main()

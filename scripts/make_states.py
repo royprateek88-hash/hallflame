@@ -53,7 +53,7 @@ for i, (name, what, setup, loud) in enumerate(PILLS):
     p.setFont(font(16))
     p.drawText(QRectF(x, y + 118, cell, 24), Qt.AlignCenter, what)
 
-heading(432, "Around your mouse pointer, whenever it's doing something")
+heading(432, "Your mouse pointer, while it's doing something")
 p.setPen(QPen(QColor(240, 225, 215), 1))
 p.setBrush(QColor(255, 255, 255))
 p.drawRoundedRect(QRectF(56, 478, W - 112, 126), 16, 16)

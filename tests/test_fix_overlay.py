@@ -259,7 +259,7 @@ def _layer(monkeypatch, pos=(500.0, 400.0)):
     return layer
 
 
-def test_halo_tracks_pointer_and_keeps_flight_trail(app, monkeypatch):
+def test_chip_tracks_pointer_and_keeps_flight_trail(app, monkeypatch):
     pos = {"p": (500.0, 400.0)}
     from hallflame.overlay.drawings import DrawLayer
 

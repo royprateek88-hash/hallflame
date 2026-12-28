@@ -479,6 +479,7 @@ def test_voice_never_answers_a_cancelled_call():
     lv.non_blocking, lv._cancelled = True, set()
     lv._pending_calls, lv._ran, lv._redone, lv._pending_updates, lv._turn_at = set(), {}, {}, [], None
     lv._quiet_until = 0.0
+    lv._long, lv._explaining, lv._explained = None, None, []
     lv.settings = type("S", (), {"talk": "silent"})()
     s = Session()
     lv._session = s

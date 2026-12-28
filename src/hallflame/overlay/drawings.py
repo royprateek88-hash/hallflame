@@ -1,13 +1,14 @@
 """Transparent, click-through layer over the whole desktop.
 
 - Screen-edge glow while a task runs (so you always know when hallflame is driving).
-- The halo: a coloured ring around your real pointer with one word next to it (see cursor.py), from the moment
-  hallflame starts on something until it's done: Opening, Typing, Clicking… then Done / Didn't work / Stopped.
-  It follows the pointer, so it also shows for keyboard and system actions that don't move the mouse.
+- The pointer: from the moment hallflame starts on something until it's done, your real mouse pointer turns into
+  the shard (cursor.py, executor/syscursor.py) with one word next to it: Opening, Typing, Clicking… then Done /
+  Didn't work / Stopped. Also for keyboard and system actions that don't move the mouse.
 - A comet tail while hallflame flies the pointer somewhere, and a ripple where it clicks.
 - Guide mode: highlight boxes, an arrow at the spot, and labels.
 
-At rest nothing is drawn: the flame pill is the whole UI. While you have the mouse (paused) the halo hides.
+At rest nothing is drawn: the flame pill is the whole UI. The moment you move the mouse yourself, you get your
+own pointer back; the shard returns when hallflame drives again.
 
 Shapes use physical screen pixels (what UI Automation reports); they're converted to Qt's
 logical pixels here. Each shape can expire on its own (ttl seconds). The layer covers the monitor
@@ -24,7 +25,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from hallflame.overlay.cursor import paint_arrow, paint_chip, paint_halo, paint_trail
+from hallflame.overlay.cursor import paint_arrow, paint_chip, paint_trail, shard_pixels
 from hallflame.overlay.shapes import Shape  # noqa: F401  (re-exported)
 
 FLAME = QColor(255, 122, 26)       # hallflame orange
@@ -35,7 +36,8 @@ GLOW_WIDTH = 7
 LINGER = {"done": 1.0, "error": 2.2, "stopped": 1.8}  # s the outcome stays at the pointer
 TRAIL_SECONDS = 0.30   # how much flight history the comet tail shows
 WORD_SECONDS = 1.2     # an action's word ("Clicking") gives way to "Working" after this
-FAST_MS, RING_MS, SLOW_MS = 16, 40, 120  # timer: moving / only the ring turns / nothing to draw but a still glow
+USER_MOVED_PX = 6      # the pointer this far from where hallflame left it: you moved it
+FAST_MS, WATCH_MS, SLOW_MS = 16, 40, 120  # timer: moving / watching for your hand / nothing but a still glow
 GLOW_FADE = 0.35
 # first word of the agent's status line -> what the chip says (never more: no running commentary)
 ACTION_WORDS = {"clicking": "Clicking", "typing": "Typing", "scrolling": "Scrolling", "opening": "Opening",
@@ -43,14 +45,24 @@ ACTION_WORDS = {"clicking": "Clicking", "typing": "Typing", "scrolling": "Scroll
                 "minimize": "Minimizing", "maximize": "Maximizing", "restore": "Restoring", "waiting": "Waiting"}
 
 
+def system_pointer():
+    """The mouse pointer as the shard, at the size chosen in Windows' settings."""
+    from hallflame.executor import syscursor
+
+    base = syscursor.base_size()
+    return syscursor.SystemPointer(lambda state: shard_pixels(state, base))
+
+
 class DrawLayer(QWidget):
     shapes_changed = Signal(list)   # list[Shape], thread-safe via Qt queued connection
     glow_changed = Signal(bool)     # hallflame is (not) in control
     cursor_moved = Signal(float, float)  # physical px, while hallflame glides the cursor
-    companion_changed = Signal(str, str)  # working | approval | done | error | stopped | idle | off | paused, label
-    status_changed = Signal(str)    # agent status text: the chip's word; errors/stops colour the halo
+    companion_changed = Signal(str, str)  # working | approval | done | error | stopped | idle | off | paused
+                                          # | trouble (an error while it goes on working), label
+    status_changed = Signal(str)    # agent status text: the chip's word; errors/stops colour the shard
 
-    def __init__(self):
+    def __init__(self, pointer=None):
+        """`pointer`: the syscursor.SystemPointer to turn into the shard (None = leave the mouse pointer alone)."""
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
                          | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -62,12 +74,17 @@ class DrawLayer(QWidget):
         self._comp_pos: tuple[float, float] = (0.0, 0.0)  # the real pointer, physical px
         self._comp_state = "idle"
         self._comp_label = ""
+        self._go_on = False           # this error is only trouble on the way: back to "working" after it
         self._label_until = 0.0
         self._comp_since = 0.0        # when the current state began
         self._comp_until = 0.0        # when a done / error / stopped goes away
         self._comp_history: list[tuple[float, float, float]] = []  # x, y, time (the comet tail)
         self._moved_at = 0.0
-        self._comp_rect = QRectF()    # area the halo last painted (repaint only that)
+        self._system = pointer
+        self._anchor = (0.0, 0.0)     # where the pointer was when hallflame last had it
+        self._yours = False           # you moved the mouse since: your own pointer shows
+        self._drawn = None            # what the last repaint showed (nothing new = no repaint)
+        self._comp_rect = QRectF()    # area the chip and tail last painted (repaint only that)
         self._excluded = False        # kept out of screen capture yet?
         self._screen = None
         self._origin = (0.0, 0.0)     # the monitor's top-left, physical px
@@ -114,7 +131,7 @@ class DrawLayer(QWidget):
         if not self._excluded and QGuiApplication.platformName() == "windows":
             from hallflame.overlay.glass import exclude_from_capture
 
-            # like the pill: out of screenshots, or the planner would see (and misread) its own halo and glow
+            # like the pill: out of screenshots, or the planner would see (and misread) its own marks and glow
             self._excluded = True
             exclude_from_capture(int(self.winId()))
 
@@ -144,10 +161,41 @@ class DrawLayer(QWidget):
         except Exception:  # noqa: BLE001 - no Windows pointer (offscreen tests)
             return None
 
+    @staticmethod
+    def _flying() -> bool:
+        from hallflame.executor import win32
+
+        return win32.gliding
+
+    @staticmethod
+    def _left_at() -> tuple[int, int] | None:
+        """Where hallflame last put the pointer."""
+        from hallflame.executor import win32
+
+        return win32.last_set
+
+    def _sync_pointer(self, now: float) -> None:
+        """The mouse pointer is the shard while hallflame works (and for the outcome), unless you moved it."""
+        if self._system is not None:
+            self._system.show(self._comp_state if self._companion_visible(now) and not self._yours else None)
+
+    def restore_pointer(self) -> None:
+        """hallflame is quitting: the user's own pointer, for good."""
+        if self._system is not None:
+            self._system.show(None)
+            self._system = None
+
     def _track(self, now: float) -> None:
-        """The halo sits on the real pointer, whoever moves it."""
+        """The chip stays by the real pointer, whoever moves it. If that's you, you get your own pointer back."""
+        flying = self._flying()
         pos = self._pointer()
-        if pos is None or pos == self._comp_pos:
+        if pos is None:
+            return
+        if flying or self._flying() or pos == self._left_at():
+            self._anchor, self._yours = pos, False
+        elif math.hypot(pos[0] - self._anchor[0], pos[1] - self._anchor[1]) > USER_MOVED_PX:
+            self._yours = True
+        if pos == self._comp_pos:
             return
         self._comp_pos, self._moved_at = pos, now
         before = self._screen
@@ -166,11 +214,15 @@ class DrawLayer(QWidget):
     def _set_companion(self, state: str, label: str = "") -> None:
         """"idle" = finished (shows Done if it was working), "off" = gone without a word."""
         now = time.monotonic()
-        lingering = self._comp_state in LINGER and now < self._comp_until
+        lingering = self._comp_state in LINGER and now < self._comp_until and not self._go_on
+        was_working = self._comp_state == "working" or self._go_on
+        self._go_on = state == "trouble"
+        if self._go_on:
+            state = "error"
         if state == "idle":
             if lingering:
                 return  # let the outcome stay; _tick retires it
-            state = "done" if self._comp_state == "working" else "off"
+            state = "done" if was_working else "off"
         elif state == "done" and lingering:
             return  # it just failed or was stopped: no Done on top
         if state in ("paused", "off"):  # paused: you have the mouse (the pill says so)
@@ -183,6 +235,8 @@ class DrawLayer(QWidget):
             self._comp_since = now
             if self._comp_state == "idle":
                 self._comp_history = []
+            self._yours = False
+            self._anchor = self._pointer() or self._anchor
         self._comp_state, self._comp_label = state, label
         self._label_until = now + WORD_SECONDS if state == "working" and label else math.inf
         self._track(now)
@@ -195,7 +249,7 @@ class DrawLayer(QWidget):
             self._set_companion("stopped")  # you stopped it: neutral, not an error
         elif low.startswith(("couldn't", "could not", "failed", "error")):
             self._set_companion("error")
-        elif self._comp_state in ("working", "approval"):
+        elif self._comp_state in ("working", "approval") or self._go_on:
             if low.startswith("your turn"):
                 self._set_companion("approval", "Your turn")
             elif not low.startswith("waiting for approval") and (word := ACTION_WORDS.get(low.split(" ")[0])):
@@ -210,12 +264,13 @@ class DrawLayer(QWidget):
                 or (self._glow and now - self._glow_t0 < GLOW_FADE)):
             return FAST_MS
         if self._companion_visible(now):
-            return FAST_MS if now - max(self._moved_at, self._comp_since) < 0.6 else RING_MS
+            return FAST_MS if now - max(self._moved_at, self._comp_since) < 0.6 else WATCH_MS
         return SLOW_MS
 
     def _refresh(self) -> None:
         """Show / hide the layer for the current state and repaint it."""
         now = time.monotonic()
+        self._sync_pointer(now)
         active = bool(self._shapes) or self._glow or self._companion_visible(now)
         if active != self.isVisible():
             self.setVisible(active)
@@ -227,7 +282,7 @@ class DrawLayer(QWidget):
             self._comp_rect = QRectF()
 
     def _companion_area(self) -> QRectF:
-        """Everything the halo may paint: ring, spreading ring, chip (either side) and the comet tail."""
+        """Everything drawn around the pointer: the chip (either side) and the comet tail."""
         tip = self._pt(*self._comp_pos)
         area = QRectF(tip.x() - 160, tip.y() - 45, 330, 100)
         for x, y, _t in self._comp_history:
@@ -243,17 +298,25 @@ class DrawLayer(QWidget):
             self._comp_label, self._label_until = "", math.inf
         ended = self._comp_state in LINGER and now >= self._comp_until
         if ended:
-            self._comp_state, self._comp_label = "idle", ""
+            self._comp_state, self._comp_label = "working" if self._go_on else "idle", ""
+            self._comp_since, self._go_on = now, False
         if ended or len(alive) != len(self._shapes):
             self._shapes = alive
             self._refresh()
             return
-        # repaint only what changed: the halo's old + new area, ripples, the glow while it fades in
+        # repaint only what changed: the chip's old + new area, ripples, the glow while it fades in
         dirty = self._comp_rect
         if self._companion_visible(now):
             self._track(now)
-            self._comp_rect = self._companion_area()
-            dirty = dirty.united(self._comp_rect)
+            self._sync_pointer(now)
+            fading = self._comp_state in LINGER and self._comp_until - now < 0.3
+            drawn = (self._comp_pos, self._comp_state, self._comp_label, len(self._comp_history))
+            if drawn == self._drawn and not fading and not self._comp_history:
+                dirty = QRectF()  # it just sits there: nothing to repaint
+            else:
+                self._comp_rect = self._companion_area()
+                dirty = dirty.united(self._comp_rect)
+            self._drawn = drawn
         else:
             self._comp_rect = QRectF()
         for s in self._shapes:
@@ -316,7 +379,6 @@ class DrawLayer(QWidget):
             alpha = min(1.0, max(0.0, (self._comp_until - now) / 0.25))
         paint_trail(p, [(self._pt(x, y), 1 - (now - t) / TRAIL_SECONDS)
                         for x, y, t in reversed(self._comp_history)], alpha=alpha)
-        paint_halo(p, tip, self._comp_state, t=now, alpha=alpha, age=now - self._comp_since)
         paint_chip(p, tip, self._comp_state, self._comp_label, alpha=alpha, bounds=QRectF(self.rect()))
 
     def _paint_glow(self, p: QPainter, now: float) -> None:

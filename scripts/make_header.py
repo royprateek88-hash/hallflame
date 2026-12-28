@@ -69,7 +69,7 @@ for c in chips:
     p.drawText(QRectF(x, 372, w, 38), Qt.AlignCenter, c)
     x += w + 12
 
-# mock: a window being worked on, with hallflame's real pill above it and its halo on the pointer
+# mock: a window being worked on, with hallflame's real pill above it and its shard as the pointer
 win = QRectF(1100, 168, 400, 270)
 p.setPen(Qt.NoPen)
 p.setBrush(QColor(0, 0, 0, 22))

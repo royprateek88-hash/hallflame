@@ -72,6 +72,8 @@ class Planner:
             if len(recent) >= 3 and len(set(recent[-3:])) == 1:
                 note = ("\n\nWARNING: your last 3 actions were identical and the screen did not change. "
                         "That approach is not working — do something different or ask_user.")
+                getattr(agent, "on_trouble", lambda *_a: None)(
+                    "Not working", f"{recent[-1].split(':')[0]} was done three times and nothing changed on the screen")
             done_so_far = "\n".join(progress[-12:]) or "(nothing yet)"
             text = (f"{mode_text}TASK: {task}\n\nProgress so far:\n{done_so_far}\n\n"
                     f"Current state (step {step}):\n{obs.text}{note}{nudge}")

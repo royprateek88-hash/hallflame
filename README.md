@@ -21,7 +21,7 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
 
 - 🎙️ **Just talk.** Gemini Live hears you and replies in real time. It starts acting as soon as it understands, and you can interrupt it at any moment: talk over it, press **Esc**, or click the flame.
 - 👀 **It sees what you see.** The active window streams to the voice model as frames, along with a numbered list of clickable elements. Simple and short multi-step requests are done directly, in a few seconds, with no separate planning step.
-- 🖱️ **Real cursor, real input.** The mouse flies visibly to each target in a gentle arc, with a comet tail while it flies and a ripple where it clicks. A glowing ring with one word (Opening, Typing, Clicking… then Done) stays around your pointer the whole time it works, including keyboard and system actions that don't move the mouse. Text is pasted exactly, in any language and including emoji, then read back to verify; your clipboard is restored afterwards.
+- 🖱️ **Real cursor, real input.** The mouse flies visibly to each target in a gentle arc, with a comet tail while it flies and a ripple where it clicks. While hallflame drives, your mouse pointer itself turns into its glowing crystal shard, with one word beside it (Opening, Typing, Clicking… then Done). It turns back into your own pointer when the job is done, or the moment you move the mouse. Text is pasted exactly, in any language and including emoji, then read back to verify; your clipboard is restored afterwards.
 - 🧠 **A task brain for harder jobs.** Forms, searches and multi-step workflows go to a vision planner that works like a careful person: *look → act (several steps at once when it can) → check → repeat*. It keeps a progress log and asks when unsure.
 - 🧭 **Guide mode.** Say *"show me how to…"* and it highlights where to click, waits for you to do it, checks, then shows the next step.
 - 🔁 **Routines.** Say *"save that as morning setup"* after a task, then later *"run morning setup"* to replay it instantly. If the screen has changed, the planner finishes the job.
@@ -33,16 +33,17 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
   - Muting the mic pauses the live screen feed too. The eye button on the pill turns the feed off on its own; hallflame then looks only while doing a task you gave it.
   - Apps on the *never looks at* list are never read, captured, clicked or typed in. Password managers are on it from the start; add any app from the right-click menu.
 - ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass pill at the top of the screen: a flame, a small moving sign and one word. It's visible to you but left out of screenshots, screen recordings and screen sharing. Sentences appear only for approvals, questions and errors.
+- 🗣️ **Tells you what went wrong.** If a click doesn't work, a field won't take text or it needs your OK, the word beside the pointer says so and hallflame explains the reason in one short spoken sentence, while it keeps trying. Problems it solves right away stay quiet.
 
 <p align="center">
-  <img src="assets/states.png" alt="The pill in every state (Listening, Hearing you, Thinking, Working, Speaking, Mic off, Screen off, Offline) and the ring around the mouse pointer (Clicking, Typing, Opening, Your OK?, Done, Didn't work, Stopped)" width="100%">
+  <img src="assets/states.png" alt="The pill in every state (Listening, Hearing you, Thinking, Working, Speaking, Mic off, Screen off, Offline) and the mouse pointer as hallflame's shard (Clicking, Typing, Opening, Your OK?, Done, Didn't work, Stopped)" width="100%">
 </p>
 
 ## Try it
 
 **Download:** grab `hallflame-windows.zip` from the [latest release](https://github.com/royprateek88-hash/hallflame/releases/latest), unzip it anywhere and run `hallflame.exe`. On first start it asks for a free [Gemini API key](https://aistudio.google.com/apikey) (the voice runs on Gemini Live). For the task brain you can keep Gemini or pick another provider (Groq, NVIDIA, OpenRouter, OpenAI, Anthropic Claude, local Ollama, or any OpenAI-compatible API) and paste its key. Change keys and model later with right-click → **API keys and model…**.
 
-> The new pill, the ring around the pointer and the screen-privacy controls are newer than the v0.2.0 download: run from source to get them until the next release.
+> The new pill, the shard pointer, spoken explanations and the screen-privacy controls are newer than the v0.2.0 download: run from source to get them until the next release.
 
 > Windows SmartScreen may warn because the app isn't code-signed: click *More info → Run anyway*.
 
@@ -88,7 +89,7 @@ Then just talk. You can also hover the pill and click ⌨ to type a command. Som
 | Small green dots, no word | Resting: mic is on and it's listening |
 | Tall green bars, "Hearing you" | It hears your voice |
 | "Thinking" | It got your words and is working out what to do |
-| "Working", soft orange edge, ring around your pointer | It's doing it |
+| "Working", soft orange edge, your pointer is the shard | It's doing it |
 | Pink bars, "Speaking" | hallflame is talking (no sound? check your speakers) |
 | Grey flame, "Mic off" | It can't hear you (Ctrl + Alt + Space) |
 | Crossed-out eye | The live screen feed is off |
@@ -131,6 +132,7 @@ Put these in `.env` (from source) or `%APPDATA%\hallflame\.env` (the app). The f
 | `HALLFLAME_PLANNER_MODEL` | `gemini-3.5-flash-lite` | Backup models are set in `HALLFLAME_PLANNER_FALLBACKS` |
 | `HALLFLAME_SPEED` | `fast` | `careful` takes a screenshot and checks after every step |
 | `HALLFLAME_START_MUTED` | `off` | Start with the mic off |
+| `HALLFLAME_SHARD_CURSOR` | `on` | Turn your mouse pointer into the shard while hallflame drives (`off`: always your own pointer) |
 
 Optional backup keys: `NVIDIA_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`.
 
@@ -162,9 +164,9 @@ src/hallflame/
   voice/       live.py (Gemini Live, reconnects, barge-in) · screenfeed.py · echo.py
   agent/       assistant.py (voice tools) · planner.py · backends.py · core.py · workflows.py · exact.py · tools.py
   perception/  uia.py (UI Automation) · screen.py (screenshots, DPI) · private.py (apps it never looks at)
-  executor/    actions.py · win32.py (SendInput, clipboard, windows) · chrome.py
+  executor/    actions.py · win32.py (SendInput, clipboard, windows) · syscursor.py (the shard pointer, and always putting yours back) · chrome.py
   safety/      gate.py (approvals) · intent.py (no unrequested save/close) · takeover.py (pause, Esc, hotkey)
-  overlay/     window.py (glass pill) · presence.py (which state to show) · drawings.py (glow, ripple, guide marks) · cursor.py (ring around the pointer) · flight.py · flame.py · setup.py
+  overlay/     window.py (glass pill) · presence.py (which state to show) · drawings.py (glow, ripple, guide marks) · cursor.py (the shard and its word) · flight.py · flame.py · setup.py
 scripts/       benchmarks, previews, icon/header generators
 packaging/     PyInstaller build
 ```

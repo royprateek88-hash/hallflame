@@ -85,10 +85,10 @@ def _painted_pixels(img):
                if img.pixelColor(x, y).alpha() > 10)
 
 
-def test_halo_and_guide_arrow_paint_cleanly(app):
+def test_shard_and_guide_arrow_paint_cleanly(app):
     from PySide6.QtCore import QPointF
 
-    from hallflame.overlay.cursor import arrow_path, paint_arrow, paint_halo
+    from hallflame.overlay.cursor import arrow_path, paint_arrow, paint_shard, shard_pixels
 
     path = arrow_path()
     bounds = path.boundingRect()
@@ -98,8 +98,13 @@ def test_halo_and_guide_arrow_paint_cleanly(app):
     assert not path.contains(QPointF(24, 2))
 
     for state in ("working", "approval", "done", "error", "stopped"):
-        img = _render(lambda p, s=state: paint_halo(p, QPointF(80, 60), state=s, t=0.4, alpha=1.0, age=0.25))
+        img = _render(lambda p, s=state: paint_shard(p, QPointF(80, 60), state=s))
         assert _painted_pixels(img) > 300, state
+        for base in (32, 64):  # as a mouse pointer: opaque right behind the hotspot, whole shard inside
+            bgra, size, (hx, hy) = shard_pixels(state, base)
+            alpha = lambda x, y: bgra[(y * size + x) * 4 + 3]  # noqa: E731
+            assert len(bgra) == size * size * 4 and alpha(hx + 3, hy + 4) == 255
+            assert all(alpha(size - 1, i) == 0 and alpha(i, size - 1) == 0 for i in range(size)), "nothing cut off"
 
     arrow_img = _render(lambda p: paint_arrow(p, QPointF(40, 40)))
     assert _painted_pixels(arrow_img) > 200
@@ -143,7 +148,7 @@ def test_draw_layer_companion_lifecycle(app, monkeypatch):
     assert layer._comp_state == "approval"
     assert layer._companion_visible(now + 30)  # waits for your answer
     layer._set_companion("working")
-    layer._set_companion("idle")               # task landed -> Done halo
+    layer._set_companion("idle")               # task landed -> Done
     assert layer._comp_state == "done"
     assert layer._companion_visible(now)
     layer._comp_until = now - 1                # linger over
@@ -152,7 +157,7 @@ def test_draw_layer_companion_lifecycle(app, monkeypatch):
     assert not layer._companion_visible(now)
 
 
-def test_paused_and_off_hide_halo_without_done(app, monkeypatch):
+def test_paused_and_off_hide_the_shard_without_done(app, monkeypatch):
     import time
 
     layer = _layer(monkeypatch)
@@ -182,7 +187,7 @@ def test_layer_is_idle_when_nothing_moves(app, monkeypatch):
     assert layer._timer.interval() == drawings.FAST_MS
     layer._comp_since -= 2.0
     layer._moved_at -= 2.0
-    assert layer._interval(time.monotonic()) == drawings.RING_MS  # only the ring turns
+    assert layer._interval(time.monotonic()) == drawings.WATCH_MS  # only watching for your hand
     layer._move_companion(300, 300)
     assert layer._timer.interval() == drawings.FAST_MS            # comet tail animates at 60 fps
 
