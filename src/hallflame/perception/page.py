@@ -35,6 +35,28 @@ def clean(text: str) -> str:
     return "\n".join(out)
 
 
+def _wake(hwnd: int) -> list[int]:
+    """A browser that was just started builds its page tree only when something asks the page itself for it (seen: 9 s
+    without one). Asks, and returns the page's own windows, front page first."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32, found = ctypes.windll.user32, []
+    name, answer = ctypes.create_unicode_buffer(64), ctypes.c_size_t()
+
+    def each(child, _):
+        user32.GetClassNameW(wintypes.HWND(child), name, 64)
+        if name.value == "Chrome_RenderWidgetHostHWND" and user32.IsWindowVisible(wintypes.HWND(child)):
+            found.append(child)
+        return True
+
+    user32.EnumChildWindows(wintypes.HWND(hwnd), ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each), 0)
+    for child in found:
+        for wanted in (1, -4):  # Chrome's own "is a screen reader there?" id, and the page (OBJID_CLIENT)
+            user32.SendMessageTimeoutW(wintypes.HWND(child), 0x003D, ctypes.c_size_t(0), ctypes.c_ssize_t(wanted), 2, 200, ctypes.byref(answer))
+    return found
+
+
 def _document(client, hwnd: int):
     root = client.ElementFromHandle(hwnd)
     found = root.FindAll(_DESCENDANTS, client.CreatePropertyCondition(_CONTROL_TYPE, _DOCUMENT))
@@ -62,6 +84,9 @@ def read(hwnd: int, wait: float = 6.0, not_url: str = "", stop=lambda: False) ->
         try:
             doc, url = _document(client, hwnd)
             text = ""
+            if not url:
+                for child in _wake(hwnd)[:1]:
+                    doc, url = _document(client, child)
             if doc is not None and url and url != not_url:
                 unk = doc.GetCurrentPattern(_TEXT_PATTERN)
                 if unk:
