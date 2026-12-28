@@ -228,6 +228,8 @@ class DrawLayer(QWidget):
             state = "done" if was_working else "off"
         elif state == "done" and lingering:
             return  # it just failed or was stopped: no Done on top
+        elif state == "stopped" and self._comp_state == "idle":
+            return  # said when you pressed Stop; the task's end may come seconds later (a slow model call)
         if state in ("paused", "off"):  # paused: you have the mouse (the pill says so)
             state = "idle"
         if state in LINGER:
@@ -331,6 +333,8 @@ class DrawLayer(QWidget):
             self._drawn = drawn
         else:
             self._comp_rect = QRectF()
+            if self._stuck:
+                self._sync_pointer(now)
         for s in self._shapes:
             if s.kind == "ripple":
                 c = self._pt(s.x, s.y)

@@ -43,7 +43,8 @@ THINK_MAX = 10.0         # ...until this long (it was only noise, or the answer 
 EXPLAIN_AFTER = 1.5      # s a problem in a task must last before it's said out loud (most fix themselves at once)
 EXPLAIN_GAP = 8.0        # s between two such sentences, at least
 EXPLAIN_MAX = 4          # per task
-AUDIO_RETRY = 5.0        # s between looks for a microphone / speakers while there are none
+AUDIO_LOOK = 2.0         # s between looks whether a missing microphone / speakers were plugged in
+AUDIO_RETRY = 30.0       # s until a missing microphone is tried again though no new device showed up
 REPEAT_WINDOW = 2.5      # s: re-issuing a call the server cancelled after it ran gets "already done"
 TURN_MAX = 30.0          # s: a model turn with no end in sight stops blocking the screen feed
 INLINE_TOOLS = {"stop_task", "add_to_task"}  # only set flags: never queue them behind a running command
@@ -71,6 +72,17 @@ def voice_tools(non_blocking: bool = True) -> list[dict]:
             d["behavior"] = "NON_BLOCKING"
         decls.append(d)
     return [{"function_declarations": decls}]
+
+
+def _audio_devices() -> tuple[int, int]:
+    """How many inputs and outputs Windows has right now (instant, unlike starting PortAudio anew)."""
+    try:
+        import ctypes
+
+        winmm = ctypes.WinDLL("winmm")
+        return winmm.waveInGetNumDevs(), winmm.waveOutGetNumDevs()
+    except (OSError, AttributeError):
+        return 0, 0
 
 
 class LiveVoice:
@@ -221,13 +233,28 @@ class LiveVoice:
 
     async def _keep_audio(self) -> None:
         """Open the microphone and the speakers; without one of them, keep looking until it's plugged in."""
-        found, looked = None, -AUDIO_RETRY
+        found, devices, looked, tried = None, None, 0.0, 0.0
         try:
             while True:
-                complete = self._mic is not None and not self.player.silent
-                if not complete and time.monotonic() - looked >= AUDIO_RETRY and not self.player.playing:
-                    self._open_audio(again=found is not None)
-                    looked = time.monotonic()
+                now = time.monotonic()
+                if found is None:
+                    want = True
+                elif (self._mic is not None and not self.player.silent) or self.player.playing:
+                    want = False
+                elif now - looked >= AUDIO_LOOK:
+                    looked = now
+                    # Only for a device that wasn't there before: opening everything anew interrupts a
+                    # microphone that works, and what you're saying into it.
+                    want = _audio_devices() != devices or self._mic is None and now - tried >= AUDIO_RETRY
+                else:
+                    want = False
+                if want:
+                    devices, tried = _audio_devices(), now
+                    try:
+                        self._open_audio(again=found is not None)
+                    except Exception as exc:  # noqa: BLE001 - e.g. the Windows audio service isn't running
+                        log.warning("no audio: %s", exc)
+                        self.player.silent = True
                     if (self._mic is not None) != found:
                         found = self._mic is not None
                         self._on_mic(found)
@@ -244,9 +271,9 @@ class LiveVoice:
             self._close_audio()
             try:
                 sd._terminate()
-                sd._initialize()
-            except Exception as exc:  # noqa: BLE001
-                log.debug("couldn't restart the audio system: %s", exc)
+            except Exception as exc:  # noqa: BLE001 - it wasn't running (the last start failed)
+                log.debug("audio system stop: %s", exc)
+            sd._initialize()
         try:
             self.player.start()
             self.player.silent = False
@@ -621,7 +648,10 @@ class LiveVoice:
         """Is it safe to send the model a text message? Client content interrupts the model's turn, and the
         server then cancels its pending tool calls (which the model re-issues: duplicate actions)."""
         turn = self._turn_at is not None and time.monotonic() - self._turn_at < TURN_MAX
-        return not self._pending_calls and not turn and time.monotonic() >= self._quiet_until
+        pending = self._pending_calls
+        if self._long is not None and self._long[1].id in self._cancelled:
+            pending = pending - {self._long[1].id}  # withdrawn by the server; its task still runs
+        return not pending and not turn and time.monotonic() >= self._quiet_until
 
     def _end_utterance(self) -> None:
         if self._heard.strip():

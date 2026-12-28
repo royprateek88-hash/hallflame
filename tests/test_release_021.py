@@ -231,6 +231,12 @@ def test_three_steps_without_any_change_are():
     assert not troubles and "WARNING" not in texts[-1]
 
 
+def test_no_change_is_seen_although_only_some_steps_have_a_picture():
+    bare = f"same\n{core.NO_PICTURE} — ask for one)"
+    troubles, texts = _plan([[PLUS]] * 3, [bare, bare, "same", bare])
+    assert troubles == ["Not working"] and "WARNING" in texts[-1]
+
+
 def test_waiting_three_times_isnt_a_failure():
     wait = ("wait", {"seconds": 5})
     troubles, texts = _plan([[wait], [wait], [wait]], ["loading"] * 4)
@@ -254,7 +260,7 @@ def _agent(monkeypatch, asked=None, answer=False):
 
 
 @pytest.mark.parametrize("name,args", [("click_named", {"name": "Copy"}), ("type_named", {"field": "x", "text": "y"}),
-                                       ("hotkey", {"keys": "ctrl+c"}), ("type_text", {"text": "y"})])
+                                       ("hotkey", {"keys": "ctrl+a"}), ("type_text", {"text": "y"})])
 def test_private_app_in_front_is_never_acted_in_nor_another_window_instead(monkeypatch, name, args):
     agent, ran = _agent(monkeypatch, [])
     monkeypatch.setattr(private, "is_private", lambda _h: True)
@@ -266,7 +272,7 @@ def test_private_app_in_front_is_never_acted_in_nor_another_window_instead(monke
     assert asyncio.run(agent.call(name, args)) == private.REFUSED and not ran
 
 
-@pytest.mark.parametrize("keys", ["alt+f4", "Alt + Tab", "win+d"])
+@pytest.mark.parametrize("keys", ["alt+f4", "Alt + Tab", "win+d", "ctrl+t", "Ctrl+Shift+Tab", "playpause"])
 def test_keys_that_only_switch_or_close_windows_still_work_there(keys):
     assert not core._acts_in_app("hotkey", {"keys": keys}) and core._acts_in_app("hotkey", {"keys": "ctrl+v"})
 
@@ -309,7 +315,8 @@ def test_without_audio_devices_it_runs_and_finds_them_later(voice, monkeypatch):
     dev = NS(there=False)
     monkeypatch.setitem(sys.modules, "sounddevice", NS(
         RawInputStream=Stream, RawOutputStream=Stream, _terminate=lambda: None, _initialize=lambda: None))
-    monkeypatch.setattr(live, "AUDIO_RETRY", 0.15)
+    monkeypatch.setattr(live, "AUDIO_LOOK", 0.15)
+    monkeypatch.setattr(live, "_audio_devices", lambda: (dev.there, dev.there))
     found, states = [], []
     voice._on_mic, voice._on_voice_state = found.append, states.append
 
@@ -327,6 +334,89 @@ def test_without_audio_devices_it_runs_and_finds_them_later(voice, monkeypatch):
         assert voice._mic is None
 
     asyncio.run(go())
+
+
+def test_a_working_mic_is_left_alone_while_there_are_no_speakers(voice, monkeypatch):
+    from hallflame.voice import live
+
+    opened = []
+
+    class Mic:
+        def __init__(self, **k):
+            opened.append(1)
+
+        start = stop = close = lambda self: None  # noqa: E731
+
+    def no_speakers(**_k):
+        raise OSError("no output")
+
+    monkeypatch.setitem(sys.modules, "sounddevice", NS(
+        RawInputStream=Mic, RawOutputStream=no_speakers, _terminate=lambda: None, _initialize=lambda: None))
+    monkeypatch.setattr(live, "AUDIO_LOOK", 0.0)
+    monkeypatch.setattr(live, "AUDIO_RETRY", 0.0)
+    devices = [1, 0]
+    monkeypatch.setattr(live, "_audio_devices", lambda: tuple(devices))
+
+    async def go():
+        task = asyncio.create_task(voice._keep_audio())
+        await asyncio.sleep(1.2)
+        assert len(opened) == 1 and voice.player.silent
+        devices[1] = 1  # something was plugged in
+        await asyncio.sleep(1.1)
+        assert len(opened) == 2
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(go())
+
+
+def test_a_broken_audio_system_is_said_and_tried_again(voice, monkeypatch):
+    from hallflame.voice import live
+
+    monkeypatch.setitem(sys.modules, "sounddevice", None)  # importing it fails
+    found = []
+    voice._on_mic = found.append
+
+    async def go():
+        task = asyncio.create_task(voice._keep_audio())
+        await asyncio.sleep(0.2)
+        assert found == [False] and voice.player.silent and not task.done()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    monkeypatch.setattr(live, "AUDIO_LOOK", 0.05)
+    asyncio.run(go())
+
+
+def test_approval_is_asked_though_the_server_withdrew_the_call(voice):
+    voice._pending_calls.add("t1")
+    voice._cancelled.add("t1")
+    voice._quiet_until = 0.0
+
+    async def go():
+        voice.ask_for_ok('click "Send"')
+        await asyncio.sleep(0.5)
+    asyncio.run(go())
+    assert not voice._session.sent and 'click "Send"' in voice._session.texts[0]
+
+
+def test_late_stopped_leaves_your_pointer_alone(layer):
+    layer._set_companion("working")
+    layer._set_companion("stopped")
+    layer._comp_until = 0
+    layer._tick()
+    layer._set_companion("stopped")  # the model call returned at last
+    assert layer.fake.log[-1] is None and layer._comp_state == "idle"
+
+
+def test_own_pointer_is_tried_again_while_the_glow_shows(layer):
+    layer._set_glow(True)
+    layer._set_companion("working")
+    layer.fake.works = False
+    layer._set_companion("paused")
+    layer.fake.works = True
+    layer._tick()
+    assert layer.fake.log[-1] is None
 
 
 def test_pill_says_no_mic(app):

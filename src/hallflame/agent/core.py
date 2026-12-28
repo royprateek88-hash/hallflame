@@ -28,7 +28,8 @@ REUSE_SECONDS = 1.0      # a reading this fresh (and taken after the last action
 PROBE_BUDGET = 2.0       # seconds to spend looking for a named element in background windows
 # refused in apps on the user's private list (keys too, except the ones that only switch or close windows)
 LOOK_TOOLS = {"click", "click_at", "type_into", "type_text", "click_named", "type_named", "hotkey"}
-WINDOW_KEYS = {norm_keys(k) for k in ("alt+tab", "alt+shift+tab", "alt+esc", "alt+f4", "ctrl+w")}
+WINDOW_KEYS = {norm_keys(k) for k in ("alt+tab", "alt+shift+tab", "alt+esc", "alt+f4", "ctrl+w", "ctrl+f4",
+                                      "ctrl+shift+w", "ctrl+t", "ctrl+n", "ctrl+tab", "ctrl+shift+tab")}
 FRONT_TOOLS = {"click", "click_at", "type_into", "type_text", "hotkey", "scroll"}  # act on the front window
 NAV_TOOLS = {"open_app", "open_chrome", "open_url", "focus_window"}  # these swap the front window/page
 
@@ -36,16 +37,25 @@ NAV_TOOLS = {"open_app", "open_chrome", "open_url", "focus_window"}  # these swa
 def _acts_in_app(name: str, args: dict) -> bool:
     if name != "hotkey":
         return name in LOOK_TOOLS
-    keys = norm_keys(args.get("keys", ""))
-    return keys not in WINDOW_KEYS and "win" not in keys.split("+")
+    from hallflame.executor import win32
+
+    keys = str(args.get("keys", ""))
+    try:
+        return norm_keys(keys) not in WINDOW_KEYS and not win32.is_global_combo(keys)  # (media keys, Win+…)
+    except ValueError:  # no such key: nothing will be pressed
+        return False
 
 
 def _is_password(control) -> bool:
     """Is this field (None = the focused one) a password box? Asked of Windows: names can be empty or in any language."""
     import uiautomation as auto
 
+    from hallflame.executor import win32
+
     try:
-        control = control or auto.GetFocusedControl()
+        if control is None:
+            win32.ensure_target_focused()  # (after a typed command hallflame's own pill has the focus)
+            control = auto.GetFocusedControl()
         return bool(control is not None and control.IsPassword)
     except Exception:  # noqa: BLE001 - gone, or an app that doesn't answer
         return False
@@ -57,6 +67,9 @@ def _init_com() -> None:
     screen.make_dpi_aware()
     _com_guards.append(auto.UIAutomationInitializerInThread())
     uia.set_timeouts()  # a frozen app can't stall hallflame for ~20 s per call
+
+
+NO_PICTURE = "(no screenshot this step"  # start of the last line of a reading without one
 
 
 class Observation:
@@ -205,7 +218,7 @@ class Agent:
         windows = private.scrub(windows, private.titles())
         text = f"Open windows (front first):\n{windows}\n\nCurrent app:\n{self._snapshot.to_text()}"
         if self._shot is None:
-            text += "\n(no screenshot this step — ask for one by calling wait(0) if you need to see the screen)"
+            text += f"\n{NO_PICTURE} — ask for one by calling wait(0) if you need to see the screen)"
         self._obs = Observation(text, self._shot.jpeg if self._shot else None)
         return self._obs
 

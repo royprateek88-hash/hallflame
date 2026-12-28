@@ -11,7 +11,7 @@ import logging
 import time
 
 from hallflame.agent.backends import Backend, ToolCall, Turn
-from hallflame.agent.core import GUIDE_TOOLS, Agent
+from hallflame.agent.core import GUIDE_TOOLS, NO_PICTURE, Agent
 from hallflame.agent.tools import GUIDE_PROMPT
 
 log = logging.getLogger(__name__)
@@ -154,6 +154,7 @@ def _fingerprint(name: str, args: dict, screen_text: str) -> str:
 
 
 def _screen_hash(text: str) -> str:
+    text = text.split("\n" + NO_PICTURE)[0]  # (whether a picture was taken says nothing about the screen)
     return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:12]
 
 

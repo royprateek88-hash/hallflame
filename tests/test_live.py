@@ -185,7 +185,9 @@ def _click_save(title: str) -> None:
         found = win32.find_window(title)
         if found:
             win = auto.ControlFromHandle(found[0])
-            win.ButtonControl(Name="Save").GetInvokePattern().Invoke()
+            save = win.ButtonControl(Name="Save")
+            save.SetFocus()  # as a mouse click does: that's what wait_for_user notices
+            save.GetInvokePattern().Invoke()
 
 
 @pytest.fixture(autouse=True)
