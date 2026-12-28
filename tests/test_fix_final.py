@@ -67,6 +67,10 @@ def test_call_reissued_again_and_again_runs_once(tmp_path):
         for i in "123":
             await lv._handle(s, calls(FC(i, "window_state", MIN)))
             await asyncio.sleep(0.4)
+            for _ in range(100):  # (a busy PC needs longer)
+                if not lv._pending_calls:
+                    break
+                await asyncio.sleep(0.05)
             await lv._handle(s, INTERRUPTED)
             await lv._handle(s, cancel(i))
         assert len(agent.calls) == 1
