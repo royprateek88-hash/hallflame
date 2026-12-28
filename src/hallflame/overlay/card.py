@@ -30,10 +30,10 @@ class Card(QWidget):
         self.setFixedWidth(WIDTH)
         self.setStyleSheet("QLabel { color: #18181b; font: 13px 'Segoe UI Variable Text', 'Segoe UI'; background: transparent; }"
                            " QLabel#title { color: #c2410c; font-weight: 600; font-size: 12px; }"
-                           " QPushButton { border: none; border-radius: 13px; padding: 5px 12px; color: #18181b;"
+                           " QPushButton { border: none; border-radius: 13px; padding: 0 12px; min-height: 26px; color: #18181b;"
                            " background: #e4e4e7; font: 600 12px 'Segoe UI'; } QPushButton:hover { background: #d4d4d8; }"
                            " QPushButton#main { background: #ea580c; color: white; } QPushButton#main:hover { background: #c2410c; }"
-                           " QPushButton#link { background: transparent; color: #c2410c; padding: 2px 0; text-align: left; }")
+                           " QPushButton#link { background: transparent; color: #c2410c; padding: 0; min-height: 20px; text-align: left; }")
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(6)
@@ -140,6 +140,7 @@ class Cards(QWidget):
         self.cards.append(card)
         card.closed.connect(self._drop)
         card.adjustSize()
+        card.setFixedHeight(card.layout().totalHeightForWidth(WIDTH))  # (adjustSize alone cuts wrapped text)
         self._place()
         card.show()
         self._follow.start()

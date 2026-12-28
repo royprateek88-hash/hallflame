@@ -1,4 +1,4 @@
-# hallflame v2 milestone (items 1-7 built, except the conversation log)
+# hallflame v2 milestone (built, except the conversation log)
 
 Nine work items. Each one has the goal, the behaviour, where it lives in the code, and how we'll know it's done.
 Order: **UI feedback first** (1 → 4, they share the flame and the glass), then **Soul → Skills → Memory** (each
@@ -13,9 +13,9 @@ hallflame a *proactive* assistant; see [Integration](#integration-the-proactive-
 | 4 | ✅ Softer glass: less opacity, frosted white, 16 px corners (built) | UI | Roy |
 | 5 | ✅ Soul: emotion and personality spec (built) | brain | Roy |
 | 6 | ✅ Skills: teach hallflame how to do a task (built) | brain | Roy |
-| 7 | Memory: preferences, past task history, what you teach, conversations | brain | Roy |
-| 8 | Reminders and proactive notifications | brain + UI | Roy |
-| 9 | Live information and research through the browser | brain + actions | Roy |
+| 7 | ✅ Memory: preferences, past task history, what you teach (built; conversations aren't kept) | brain | Roy |
+| 8 | ✅ Reminders and proactive notifications (built) | brain + UI | Roy |
+| 9 | ✅ Live information and research through the browser (built) | brain + actions | Roy |
 
 ---
 
@@ -175,7 +175,14 @@ removes it, a stated preference changes the planner's choice without being asked
 do yesterday" is answered from task history, and nothing from password fields ever reaches the memory files (a
 test covers it).
 
-## 8. Reminders and proactive notifications
+## 8. Reminders and proactive notifications ✅ built
+
+> **As built** (`agent/reminders.py`, `overlay/card.py`), different from the plan below:
+> - Deadlines come only from what you tell it. No calendar or to-do sources yet.
+> - The app trigger checks the open windows from the one-second scheduler instead of a window hook.
+> - No Windows toast: the card is the only sign on screen.
+> - Suggestions come from the task history only (the same task on the same weekday in three weeks), at most 3 a day.
+> - Reminders keep working when the voice connection doesn't (a rejected key, no network).
 
 **Goal:** hallflame keeps an eye on your tasks and deadlines and speaks up on its own, at the right moment,
 without being asked each time.
@@ -205,7 +212,17 @@ shown at the next start ("missed while you were away"); a background service is 
 fires when the app opens, snooze and dismiss work by voice and by click, proactive nudges are off by
 default and capped when on, and nothing fires during a full-screen app.
 
-## 9. Live information and research through the browser
+## 9. Live information and research through the browser ✅ built
+
+> **As built** (`agent/research.py`, `perception/page.py`), different from the plan below:
+> - The research brain can only search, open a link it was shown, and finish. It can't click, type or invent an address,
+>   so there is nothing to approve: forms, purchases and sign-ins aren't possible while researching.
+> - The code checks that every cited page was really read and that the numbers in the answer are on those pages.
+> - Every page opens in a new tab and stays open.
+> - Answers go to a card with links (and are spoken). No table card.
+> - No text-only fast path.
+> - Checked on real pages: exchange rate 8 s, museum hours 14 s, a phone price 18 s, an address 11 s, the newest Python
+>   version 15 s, and a comparison of two shops 24 s.
 
 **Goal:** answer questions that need current facts (opening hours, prices, store locations, availability,
 news, exchange rates) and do multi-step research, using the real browser so you can watch it.

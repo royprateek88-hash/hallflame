@@ -35,6 +35,8 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
 - ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass pill at the top of the screen: a flame, a small moving sign and one word. It's visible to you but left out of screenshots, screen recordings and screen sharing. Sentences appear only for approvals, questions and errors.
 - 🎓 **Learns how you do things (v2, from source for now).** *"Learn this: when I say invoice, open Chrome with my Work profile and go to the last row of the Invoices sheet."* It remembers after a restart, a correction changes the skill, and "forget it" removes it. Each skill is a small text file you can edit (right-click → **Skills…**).
 - 🧠 **Remembers (v2, from source for now).** *"Remember that my manager is Asha"*, *"always use my Work profile"*, *"kal maine kya karwaya tha?"* See or delete everything with right-click → **Memory…**. Passwords and the details of tasks that needed your OK are not saved.
+- 🔎 **Looks things up, with sources (v2, from source for now).** *"What's the dollar rate right now?"*, *"museum kab tak khula hai?"* It searches in your own browser while you watch, reads the pages, and answers with where it came from. While researching it can only search, open links and read: no forms, no buying, no signing in.
+- ⏰ **Reminds you (v2, from source for now).** *"Remind me at 5 to call the bank"*, *"every Monday at 9…"*, *"when I open Excel…"* A small card appears with Snooze and Dismiss, and **Do it** if the reminder carries a task. It waits during full-screen apps and Do Not Disturb, and shows what you missed at the next start. Suggestions from your habits are off unless you turn them on.
 - 🎭 **Your kind of assistant (v2, from source for now).** Its name, tone and how much it talks live in one file (right-click → **Personality…**). Safety rules stay in code.
 - 🗣️ **Tells you what went wrong.** If a click doesn't work, a field won't take text or it needs your OK, the word beside the pointer says so and hallflame explains the reason in one short spoken sentence, while it keeps trying. Problems it solves right away stay quiet, and so does success, unless you asked for an answer ("send it and tell me the reference number").
 
@@ -132,6 +134,7 @@ Put these in `.env` (from source) or `%APPDATA%\hallflame\.env` (the app). The f
 | `HALLFLAME_PLANNER` | `auto` | `auto`, `gemini`, `groq`, `nvidia`, `openrouter`, `claude`, `openai`, `ollama` |
 | `HALLFLAME_PLANNER_MODEL` | `gemini-3.5-flash-lite` | Backup models are set in `HALLFLAME_PLANNER_FALLBACKS` |
 | `HALLFLAME_SPEED` | `fast` | `careful` takes a screenshot and checks after every step |
+| `HALLFLAME_NUDGES` | `off` | Suggest things you usually do at this time (at most 3 a day; it only asks) |
 | `HALLFLAME_START_MUTED` | `off` | Start with the mic off |
 | `HALLFLAME_SHARD_CURSOR` | `on` | Turn your mouse pointer into the shard while hallflame drives (`off`: always your own pointer). If you ever end every hallflame process by force and the shard stays, start hallflame once: it puts your pointer back |
 
@@ -163,11 +166,12 @@ The desktop and live tests only use their own temporary windows and files.
 ```
 src/hallflame/
   voice/       live.py (Gemini Live, reconnects, barge-in) · screenfeed.py · echo.py
-  agent/       assistant.py (voice tools) · planner.py · backends.py · core.py · workflows.py · soul.py (personality) · skills.py (what you teach it) · memory.py · exact.py · tools.py
-  perception/  uia.py (UI Automation) · screen.py (screenshots, DPI) · private.py (apps it never looks at)
+  agent/       assistant.py (voice tools) · planner.py · backends.py · core.py · workflows.py · soul.py (personality) · skills.py (what you teach it) · memory.py · research.py (web answers with sources) · reminders.py · exact.py · tools.py
+  perception/  uia.py (UI Automation) · screen.py (screenshots, DPI) · page.py (web page text) · private.py (apps it never looks at)
   executor/    actions.py · win32.py (SendInput, clipboard, windows) · syscursor.py (the shard pointer, and always putting yours back) · chrome.py
   safety/      gate.py (approvals) · intent.py (no unrequested save/close) · takeover.py (pause, Esc, hotkey)
-  overlay/     window.py (glass pill) · presence.py (which state to show) · drawings.py (glow, ripple, guide marks) · cursor.py (the shard and its word) · flight.py · flame.py · setup.py
+  overlay/     window.py (glass pill) · presence.py (which state to show) · drawings.py (glow, ripple, guide marks) · cursor.py (the shard and its word) · card.py (reminders and answers) · memory.py (the Memory… window) · flight.py · flame.py · setup.py
+  logsafe.py   what may be written to the log
 scripts/       benchmarks, previews, icon/header generators
 packaging/     PyInstaller build
 ```
@@ -183,8 +187,8 @@ packaging/     PyInstaller build
 - ✅ **Softer glass.** hallflame's own frosted glass: warm white, rounder (16 px) corners, a smaller notch. The pill is hidden from screenshots, recordings and screen sharing.
 - ✅ **Soul and Skills.** Personality in one file, and tasks you teach by voice (on the `v2` branch, not in a release yet).
 - ✅ **Memory.** Facts, preferences and what it did for you, stored only on your PC; view and delete it any time (on the `v2` branch). Past conversations aren't kept.
-- **Reminders and proactive notifications.** Time-, repeat- and app-triggered reminders, deadline warnings, and opt-in nudges based on your habits. A nudge always asks; it never acts on its own.
-- **Live research through the browser.** Current facts (hours, prices, locations, availability) and multi-step research in your real Chrome, with sources and an "as of" time on every answer.
+- ✅ **Live research through the browser.** Current facts and comparisons from pages it opens in your browser, with sources and the time on every answer (on the `v2` branch).
+- ✅ **Reminders.** By time, repeating, or when an app opens, with warnings before a deadline and opt-in suggestions. A suggestion only asks; it never acts on its own (on the `v2` branch).
 
 Later: acting mid-sentence, an action-speed setting, full multi-monitor video, a review countdown before sending.
 

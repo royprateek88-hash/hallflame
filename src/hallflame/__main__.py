@@ -9,13 +9,13 @@ import subprocess
 import sys
 import threading
 
+from hallflame import logsafe
 from hallflame.config import Settings
 
 
 def _setup_logging() -> None:
     from logging.handlers import RotatingFileHandler
 
-    from hallflame import logsafe
     from hallflame.config import app_dir
 
     handlers: list[logging.Handler] = []
@@ -403,8 +403,10 @@ def main() -> None:
             watching = loop.create_task(Scheduler(reminders, cards.reminder.emit, cards.suggestion.emit, say).run())
             try:
                 loop.run_until_complete(voice.run())
-            finally:
-                watching.cancel()
+            except Exception as exc:  # noqa: BLE001
+                logging.exception("voice session ended")
+                status(f"Error: {logsafe.error(exc)}")
+            loop.run_until_complete(watching)  # no voice (a rejected key, say): reminders still come
         except Exception as exc:
             logging.exception("voice session ended")
             status(f"Error: {exc}")
