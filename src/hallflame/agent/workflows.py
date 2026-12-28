@@ -33,6 +33,7 @@ class Workflow:
     steps: list[Step] = field(default_factory=list)
     created: float = field(default_factory=time.time)
     rules: str = ""  # the user's words, for the hard rules (don't save / don't close) on replay
+    private: bool = False  # it typed a password: never written to disk
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
@@ -105,7 +106,8 @@ class Recorder:
     def finish(self, success: bool) -> None:
         if success and self._steps:
             self.last_success = Workflow(name=self._task[:60], task=self._task, steps=list(self._steps),
-                                         rules=self._rules or getattr(self.agent, "task_text", "") or "")
+                                         rules=self._rules or getattr(self.agent, "task_text", "") or "",
+                                         private=getattr(self.agent, "typed_password", False) is True)
 
 
 FAILED = ("error", "denied", "cancelled", "stopped", "paused", "blocked", "skipped", "warning", "no movement")

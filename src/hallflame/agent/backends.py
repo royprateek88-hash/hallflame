@@ -17,6 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from hallflame import logsafe
 from hallflame.agent.tools import PLANNER_DECLARATIONS, PLANNER_PROMPT
 
 log = logging.getLogger(__name__)
@@ -386,8 +387,7 @@ class ChainBackend:
                 code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
                 wait = QUOTA_COOLDOWN if code == 429 else COOLDOWN
                 self._cooldown[b.name] = time.monotonic() + wait
-                log.warning("planner %s failed (%s: %s); trying the next one", b.name, type(exc).__name__,
-                            str(exc)[:120])
+                log.warning("planner %s failed (%s); trying the next one", b.name, logsafe.error(exc))
                 continue
             if self._current != b.name:
                 log.info("planner now using %s", b.name)

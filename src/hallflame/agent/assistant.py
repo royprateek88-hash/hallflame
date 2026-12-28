@@ -12,6 +12,7 @@ import re
 import time
 from typing import Awaitable, Callable
 
+from hallflame import logsafe
 from hallflame.agent.core import Agent
 from hallflame.agent.exact import exact_in_task, exact_text
 from hallflame.agent.memory import Memory, is_secret
@@ -228,7 +229,7 @@ class Assistant:
         if cancelled():  # withdrawn by the server while we waited: it must not run
             return "cancelled: the request was withdrawn"
         self.agent.task_text = rule_text(recent, said, f"{name} {args}", current=bool(heard))
-        self.agent.private_step = False
+        self.agent.private_step = self.agent.typed_password = False
         t0 = time.monotonic()
         result = await self.agent.call(tool, args)
         if self.memory is not None and name in REMEMBERED and not cancelled():
@@ -386,7 +387,7 @@ class Assistant:
             except Exception as exc:
                 log.exception("task failed")
                 result = f"error: {type(exc).__name__}: {exc}"
-            log.info("task result: %s", result)
+            log.info("task result: %s", logsafe.result(result))
             self.agent.status(result[:90])
             await reply(result)
 
@@ -394,7 +395,7 @@ class Assistant:
         await asyncio.sleep(0)  # let it begin: a follow-up handled right after this must not be reset by its start
 
     async def _do_task(self, task: str, mode: str, heard: str = "", skill: str = "") -> str:
-        log.info("do_task (%s): %s", mode, task)
+        log.info("do_task (%s): %s", mode, logsafe.text(task))
         if is_chat_only(task):
             # The voice model sometimes hands plain conversation to the task brain ("chat with user"); that
             # started a screen task that grabbed windows for nothing. Talk instead.
@@ -404,7 +405,7 @@ class Assistant:
             found = (self.skills.get(skill) if skill else None) or self.skills.match(f"{heard}\n{task}")
         if found is None:
             return await self._logged(task, self.planner.run(task, mode=mode, heard=heard))
-        log.info("using the skill %r", found.name)
+        log.info("using a skill: %s", logsafe.text(found.name))
         return await self._logged(task, self.planner.run(task, mode=mode, heard=heard, skill=found))
 
     def _memory_tool(self, name: str, args: dict) -> str:
@@ -459,7 +460,7 @@ class Assistant:
                 skill, changed = self.skills.save(wanted, [when] if isinstance(when, str) else list(when), steps, hints)
             except OSError as exc:
                 return f"error: couldn't save the skill: {exc}"
-            log.info("skill %r %s", skill.name, "changed" if changed else "learned")
+            log.info("skill %s %s", logsafe.text(skill.name), "changed" if changed else "learned")
             return (f"{'changed' if changed else 'learned'} the skill '{skill.name}'. Use it from now on: do_task with "
                     f"skill='{skill.name}'. Tell the user in one short sentence what it does now:\n{skill.steps}")
         skill = self.skills.forget(wanted) if name == "forget_skill" else self.skills.get(wanted)
@@ -482,7 +483,7 @@ class Assistant:
         if self.agent.blocked():
             return report
         # The screen changed since it was recorded: let the planner finish the job.
-        log.info("replay failed (%s); falling back to the planner", report)
+        log.info("replay failed (%s); falling back to the planner", logsafe.result(report))
         self.agent.status("Routine didn't match the screen — figuring it out")
         # rules: the report may say "didn't ask to close", which must not read as permission to close
         return await self.planner.run(f"{wf.task}\n(Replaying the saved routine failed at: {report}. "
@@ -493,6 +494,9 @@ class Assistant:
         wf = self.recorder.last_success
         if wf is None:
             return "nothing to save yet: finish a task successfully first"
+        if wf.private:
+            return ("not saved: that task typed a password, and routines are kept in a plain file. Tell the user; they "
+                    "can sign in themselves and save the rest as a routine")
         wf.name = name or wf.name
         path = self.store.save(wf)
         return f"saved routine '{wf.name}' ({len(wf.steps)} steps) to {path}"

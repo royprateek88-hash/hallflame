@@ -77,7 +77,7 @@ class SkillStore:
             try:
                 out.append((path, Skill.from_text(path.read_text(encoding="utf-8"), path.stem)))
             except (OSError, ValueError) as exc:
-                log.warning("skill %s can't be read: %s", path.name, exc)
+                log.warning("a skill file can't be read: %s", type(exc).__name__)
         return out
 
     def all(self) -> list[Skill]:

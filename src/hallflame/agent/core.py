@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Awaitable, Callable
 
 from hallflame.executor import actions
+from hallflame import logsafe
 from hallflame.perception import private, screen, uia
 from hallflame.safety.gate import needs_approval
 from hallflame.safety.intent import blocked as intent_blocked, norm_keys
@@ -117,6 +118,7 @@ class Agent:
         self.paused_seconds = 0.0  # total time spent waiting for the user's mouse (kept out of act timings)
         self.extra_instructions: list[str] = []  # follow-ups the user adds while a task runs
         self.private_step = False  # this task typed a password or needed an OK: its details stay out of memory
+        self.typed_password = False  # ...and a routine recorded from it can't be saved
         self.task_text = ""  # what the user asked for (hard rules like 'don't save' are checked against it)
 
     # ------------------------------------------------------------------ helpers
@@ -284,12 +286,12 @@ class Agent:
         if (paused := await self.wait_while_paused()) >= 0.5:
             log.info("held %s for %.1fs while the user had the mouse", name, paused)
         if (b := self.blocked()):
-            log.info("%s %s -> %s", name, args, b)
+            log.info("%s %s -> %s", name, logsafe.args(args), logsafe.result(b))
             return b
         if self.paused.is_set():  # never act under the user's hand, however long they keep it
             return "paused: the user is using the mouse, so nothing was done. Stop and ask_user, or done."
         if self._user_moved and self._work_window and _needs_front(name, args) and _front_window() != self._work_window:
-            log.info("%s %s not done: the user switched windows during the pause", name, args)
+            log.info("%s %s not done: the user switched windows during the pause", name, logsafe.args(args))
             return "error: the user switched to another window meanwhile. Nothing was done; look again."
         if _acts_in_app(name, args) and private.is_private(_front_window()):
             log.info("%s not done: a private app is in front", name)
@@ -320,7 +322,7 @@ class Agent:
             return el
 
         if (why_not := intent_blocked(self.task_text, name, args, target_name)):
-            log.info("%s %s -> %s", name, args, why_not)
+            log.info("%s %s -> %s", name, logsafe.args(args), logsafe.result(why_not))
             return why_not
 
         window = snap.window_title if snap else ""
@@ -328,7 +330,8 @@ class Agent:
             window = _front_title() or window  # keys go to the window in front: judge (and name) that one
         if name in ("type_text", "type_into") and await self._run(_is_password, getattr(el, "control", None)):
             target_name = "Password" if "password" not in target_name.lower() else target_name
-            self.private_step = True
+            self.private_step = self.typed_password = True
+            logsafe.hide(str(args.get("text", "")))
         reason = needs_approval(name, args, target_name, window)
         if reason:
             self.private_step = True
@@ -343,7 +346,7 @@ class Agent:
                 self.asking = False
             self.clear_drawings()
             if (b := self.blocked()):  # "stop" said while the card was up: an Allow click can't revive it
-                log.info("%s %s -> %s", name, args, b)
+                log.info("%s %s -> %s", name, logsafe.args(args), logsafe.result(b))
                 return b
             if not approved:
                 return f"denied: the user did not approve '{reason}'. Don't try another way to do it."
@@ -367,7 +370,7 @@ class Agent:
                 self.acting.clear()
                 self.last_action_end = time.monotonic()
             result = private.scrub(result, hidden + private.titles())
-        log.info("%s %s -> %s", name, args, result)
+        log.info("%s %s -> %s", name, logsafe.args(args), logsafe.result(result))
         if target_rect and name in ("click", "click_at") and not result.startswith("error"):
             self._ripple(target_rect)  # a ripple where hallflame clicked
         self._log_step(name, args, target_name, result)

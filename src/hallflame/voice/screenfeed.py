@@ -19,6 +19,8 @@ import logging
 import re
 import time
 
+from hallflame import logsafe
+
 log = logging.getLogger(__name__)
 
 INTERVAL = 1.0      # seconds between checks
@@ -142,7 +144,7 @@ class ScreenFeed:
             try:  # with a screenshot: a task starting right after can reuse this reading whole
                 await self.agent.observe(with_screenshot=True)
             except Exception as exc:  # noqa: BLE001 - never let the feed kill the voice session
-                log.debug("screen feed: observe failed: %s", exc)
+                log.debug("screen feed: observe failed: %s", logsafe.error(exc))
                 continue
             self._read_at = time.monotonic()
             snap = self.agent.last_snapshot
@@ -163,7 +165,7 @@ class ScreenFeed:
         try:
             jpeg = await self._peek()
         except Exception as exc:  # noqa: BLE001
-            log.debug("screen feed: frame capture failed: %s", exc)
+            log.debug("screen feed: frame capture failed: %s", logsafe.error(exc))
             return True
         if not jpeg:
             self._last_frame = ""  # (a private app: send the next window's picture even if it looks the same)
@@ -188,7 +190,7 @@ class ScreenFeed:
             return  # (switched off, or put on the private list, while it waited)
         self._last_digest = digest
         self.shown = snap  # click_mark numbers refer to THIS list, not to later readings
-        log.info("screen feed: sent the element list for \"%s\" (%d lines)", snap.window_title,
+        log.info("screen feed: sent the element list for %s (%d lines)", logsafe.text(snap.window_title),
                  digest.count("\n") + 1)
         await session.send_client_content(
             turns=types.Content(role="user", parts=[types.Part(
@@ -205,13 +207,13 @@ class ScreenFeed:
         try:
             await self.agent.observe(with_screenshot=True)
         except Exception as exc:  # noqa: BLE001
-            log.debug("screen feed: look after action failed: %s", exc)
+            log.debug("screen feed: look after action failed: %s", logsafe.error(exc))
             return ""
         self._read_at = time.monotonic()
         try:
             await self._send_frame(self._session)
         except Exception as exc:  # noqa: BLE001 - the session may be gone; the text still goes back
-            log.debug("screen feed: frame not sent: %s", exc)
+            log.debug("screen feed: frame not sent: %s", logsafe.error(exc))
         snap = self.agent.last_snapshot
         if snap is None or not self.sharing:
             return ""
@@ -221,5 +223,5 @@ class ScreenFeed:
             return ""
         self._last_digest = digest
         self.shown = snap
-        log.info("screen feed: element list for \"%s\" returned with the tool response", snap.window_title)
+        log.info("screen feed: element list for %s returned with the tool response", logsafe.text(snap.window_title))
         return "\n\nScreen now (numbers for click_mark):\n" + digest

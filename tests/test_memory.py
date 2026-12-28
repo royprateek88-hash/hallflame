@@ -121,13 +121,13 @@ def assistant(folder, *calls, ok=True):
     return Assistant(agent, Planner(agent, Brain(*calls)), Store(folder / "wf"), None, Memory(folder / "memory"))
 
 
-def call(a, name, heard="", **args):
+def call(a, tool, /, heard="", **args):
     out, a._task = [], None
 
     async def go():
         async def reply(r):
             out.append(r)
-        await a.handle(name, args, reply, heard=heard)
+        await a.handle(tool, args, reply, heard=heard)
         if a._task:
             await asyncio.wait({a._task})
     asyncio.run(go())

@@ -41,6 +41,7 @@ class Planner:
         self.agent.paused.clear()
         self.agent.take_instructions()  # drop stale follow-ups
         self.agent.mode = "guide" if mode == "guide" else "do"
+        self.agent.typed_password = False
         self.agent.task_running = True
         try:
             known = self.memory.planner_text(task) if self.memory else ""

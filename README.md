@@ -188,7 +188,7 @@ packaging/     PyInstaller build
 
 Later: acting mid-sentence, an action-speed setting, full multi-monitor video, a review countdown before sending.
 
-Issues and PRs are welcome. If hallflame misbehaves, the logs in `%APPDATA%\hallflame\logs` (`hallflame.log`, and `crash.log` if it ever crashes) show what happened.
+Issues and PRs are welcome. If hallflame misbehaves, the logs (no typed text, no window titles, nothing you said) in `%APPDATA%\hallflame\logs` (`hallflame.log`, and `crash.log` if it ever crashes) show what happened.
 
 ## Author
 

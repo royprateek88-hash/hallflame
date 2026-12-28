@@ -26,6 +26,7 @@ from google.genai import types
 
 from hallflame.agent.assistant import Assistant
 from hallflame.agent.tools import LONG_TOOLS, VOICE_DECLARATIONS, system_prompt
+from hallflame import logsafe
 from hallflame.config import Settings
 from hallflame.voice.echo import EchoGuard, Player
 from hallflame.voice.health import NetHealth
@@ -460,9 +461,9 @@ class LiveVoice:
             await session.send_tool_response(function_responses=[types.FunctionResponse(
                 id=fc.id, name=fc.name, response={"update": text}, will_continue=True,
                 scheduling=types.FunctionResponseScheduling.WHEN_IDLE)])
-            log.info("told the voice model: %s", what[:160])
+            log.info("told the voice model: %s", logsafe.text(what))
         except Exception as exc:  # noqa: BLE001 - only a remark: the task goes on
-            log.warning("couldn't explain a problem (%s)", exc)
+            log.warning("couldn't explain a problem (%s)", logsafe.error(exc))
 
     def _last_words(self) -> str:
         return self._heard.strip() or (self._said[-1][1] if self._said else "")
@@ -606,7 +607,7 @@ class LiveVoice:
         if msg.tool_call:
             for fc in msg.tool_call.function_calls:
                 args = dict(fc.args or {})
-                log.info("tool call %s: %s %s", fc.id, fc.name, args)
+                log.info("tool call %s: %s %s", fc.id, fc.name, logsafe.args(args))
                 # Without a transcript for this turn yet, user_words are your PREVIOUS words: don't use them.
                 heard, recent = self.assistant.user_words if self._has_words else "", self._recent_words()
                 self._call_since_words = True
@@ -702,7 +703,7 @@ class LiveVoice:
                     # the model never got the new element list inside that result: send it separately
                     self.feed.forget()
                     log.info("tool call %s %s was cancelled while running (%s); not answered", fc.id, fc.name,
-                             result[:80])
+                             logsafe.result(result))
                     return
                 await tell(result)
                 return
@@ -740,7 +741,7 @@ class LiveVoice:
         if self._session is not None and self._can_talk():
             await self._flush_updates(self._session)
         else:
-            log.info("update queued: %s", text[:120])
+            log.info("update queued: %s", logsafe.text(text))
 
     async def _tell_updates(self, session) -> None:
         while True:
