@@ -33,7 +33,8 @@ def test_tool_names_unique_and_dispatchable():
     assert len(names) == len(set(names))
     assert {d["name"] for d in VOICE_DECLARATIONS} == {
         "do_task", "add_to_task", "stop_task", "save_workflow", "run_workflow", "list_workflows",
-        "learn_skill", "get_skill", "list_skills", "forget_skill", "remember", "recall", "forget_memory",
+        "learn_skill", "get_skill", "list_skills", "forget_skill", "remember", "recall", "forget_memory", "research",
+        "set_reminder", "list_reminders", "answer_reminder", "cancel_reminder",
         "open_app", "close_window", "window_state", "switch_to", "click_mark", "click_on", "type_in", "type_here",
         "press_keys", "scroll", "open_chrome", "open_url", *SYSTEM_NAMES}
     src = inspect.getsource(core._dispatch)

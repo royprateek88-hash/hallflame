@@ -109,12 +109,15 @@ def _outcome(result: str) -> str:
 
 class Assistant:
     def __init__(self, agent: Agent, planner: Planner, store: Store, skills: SkillStore | None = None,
-                 memory: Memory | None = None):
+                 memory: Memory | None = None, research=None, reminders=None):
         self.agent = agent
         self.planner = planner
         self.store = store
         self.skills = skills
         self.memory = planner.memory = memory
+        self.research = research    # research.Research
+        self.reminders = reminders  # reminders.Reminders
+        self.on_reminder_answered: Callable[[str], None] = lambda _id: None  # by voice: take its card away
         self.recorder = planner.recorder or Recorder(agent)
         planner.recorder = self.recorder
         self._task: asyncio.Task | None = None
@@ -151,6 +154,8 @@ class Assistant:
                                                 str(args.get("skill") or "")), reply, stops)
             elif name == "run_workflow":
                 await self._start(self._run_workflow(str(args.get("name", ""))), reply, stops)
+            elif name == "research":
+                await self._start(self._look_up(str(args.get("question") or ""), str(args.get("depth") or "quick")), reply, stops)
             elif name == "add_to_task":
                 if self.busy:
                     self.agent.add_instruction(str(args.get("text", "")))
@@ -169,6 +174,8 @@ class Assistant:
                 await reply("saved routines: " + ", ".join(names) if names else "no saved routines yet")
             elif name in ("learn_skill", "get_skill", "list_skills", "forget_skill"):
                 await reply(self._skill_tool(name, args))
+            elif name in ("set_reminder", "list_reminders", "answer_reminder", "cancel_reminder"):
+                await reply(self._reminder_tool(name, args))
             elif name in ("remember", "recall", "forget_memory"):
                 await reply(self._memory_tool(name, args))
             elif name in INSTANT_TOOLS:
@@ -257,7 +264,48 @@ class Assistant:
             result += self.memory.habit()
         return result
 
-    def _log_task(self, request: str, result: str, t0: float, profile: str = "", steps: str = "") -> None:
+    async def _look_up(self, question: str, depth: str) -> str:
+        if self.research is None:
+            return "error: research isn't available"
+        if not question.strip():
+            return "question for the user: what should be looked up?"
+        log.info("research (%s): %s", depth, logsafe.text(question))
+        return await self._logged(f"look up: {question.strip()}", self.research.run(question.strip(), depth), looked_up=True)
+
+    def _reminder_tool(self, name: str, args: dict) -> str:
+        if self.reminders is None:
+            return "error: reminders aren't available"
+        try:
+            if name == "set_reminder":
+                warn = args.get("warn_minutes_before") or []
+                r = self.reminders.add(
+                    str(args.get("text") or ""), day=str(args.get("day") or ""), at=str(args.get("time") or ""),
+                    in_minutes=float(args.get("in_minutes") or 0), repeat=str(args.get("repeat") or ""),
+                    app=str(args.get("when_app_opens") or ""), task=str(args.get("task") or ""),
+                    urgent=args.get("urgent") is True, warn=warn if isinstance(warn, list) else [warn])
+                return f"set [{r.id}]: {r.describe()}. Confirm in one short sentence with the day and time"
+            if name == "list_reminders":
+                known = self.reminders.all()
+                return "\n".join(f"[{r.id}] {r.describe()}" for r in known) if known else "no reminders"
+            if name == "cancel_reminder":
+                ids = args.get("ids") or []
+                gone = self.reminders.cancel([ids] if isinstance(ids, str) else ids)
+                for r in gone:
+                    self.on_reminder_answered(r.id)
+                return ("deleted: " + "; ".join(r.text for r in gone)) if gone else "nothing deleted: call list_reminders for the ids"
+            rid = str(args.get("id") or "")
+            snooze = args.get("action") == "snooze"
+            r = self.reminders.snooze(rid, float(args.get("minutes") or 10)) if snooze else self.reminders.dismiss(rid)
+            if r is None:
+                return "no reminder is showing right now; call list_reminders if they mean another one"
+            self.on_reminder_answered(r.id)
+            return r.describe() if snooze else f"dismissed: {r.text}"
+        except (ValueError, TypeError) as exc:
+            return f"error: {exc}"
+        except OSError as exc:
+            return f"error: the reminders file can't be saved right now ({type(exc).__name__})"
+
+    def _log_task(self, request: str, result: str, t0: float, profile: str = "", steps: str = "", found=None) -> None:
         """One line of history: what was asked, how it ended. Never typed text, passwords or private apps."""
         app = ""
         try:
@@ -273,9 +321,11 @@ class Assistant:
         hidden = getattr(self.agent, "private_step", False) is True or any(
             n.lower().removesuffix(".exe") in f"{request} {why} {steps}".lower() for n in private.apps())
         self.memory.add_task(request, outcome, app=app, why=why.strip() if outcome == "failed" else "", steps=steps,
-                             seconds=time.monotonic() - t0, profile=profile, private=hidden)
+                             seconds=time.monotonic() - t0, profile=profile, private=hidden,
+                             found=found.text if found else "",
+                             sources=tuple(dict.fromkeys(s for s, _u in found.sources)) if found else ())
 
-    async def _logged(self, request: str, work: Awaitable[str]) -> str:
+    async def _logged(self, request: str, work: Awaitable[str], looked_up: bool = False) -> str:
         """Run a task and keep a line about it, however it ends."""
         if self.memory is None:
             return await work
@@ -288,11 +338,12 @@ class Assistant:
             result = "cancelled"
             raise
         finally:
-            done = self.recorder.last_success if result.startswith("done") else None
+            done = self.recorder.last_success if result.startswith("done") and not looked_up else None
             if done is not None and done.created < time.time() - (time.monotonic() - t0) - 1:
                 done = None  # an earlier task's steps
             profile = next((str(s.args["profile"]) for s in done.steps if s.args.get("profile")), "") if done else ""
-            self._log_task(request, result, t0, profile, hints_from(done) if done else "")
+            self._log_task(request, result, t0, profile, hints_from(done) if done else "",
+                           self.research.last if looked_up and result.startswith("done") else None)
 
     def _front(self) -> tuple[int | None, str]:
         """The window the user is in, and its title (a microsecond win32 read, no UIA walk)."""

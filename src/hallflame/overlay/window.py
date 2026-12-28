@@ -993,7 +993,7 @@ class Overlay(QWidget):
         if self._on_change_key is not None:
             menu.addAction("API keys and model…", lambda: self._on_change_key(False))
         for label, action in self._more:
-            menu.addAction(label, action)
+            menu.addAction(label() if callable(label) else label, action)
         menu.addAction("Move back to the top", lambda: (setattr(self, "_anchored", True), self._reanchor()))
         menu.addSeparator()
         menu.addAction("Quit hallflame", self._on_quit)

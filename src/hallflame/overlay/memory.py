@@ -12,9 +12,10 @@ SECTIONS = (("Preferences", "preference"), ("Facts", "fact"), ("What it did for 
 
 
 class MemoryWindow(QDialog):
-    def __init__(self, memory: Memory):
+    def __init__(self, memory: Memory, reminders=None):
         super().__init__(None, Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
         self.memory = memory
+        self.reminders = reminders
         self.setWindowTitle("hallflame — Memory")
         self.setWindowIcon(app_icon())
         self.resize(560, 480)
@@ -58,6 +59,10 @@ class MemoryWindow(QDialog):
         self._sure = False
         self.wipe.setText("Delete everything…")
         self.list.clear()
+        if self.reminders is not None and (due := self.reminders.all()):
+            QListWidgetItem("Reminders", self.list).setFlags(Qt.NoItemFlags)
+            for r in due:
+                QListWidgetItem(r.describe(), self.list).setData(Qt.UserRole, r.id)
         try:
             for title, kind in SECTIONS:
                 entries = self.memory.entries(kind)[::-1]
@@ -79,14 +84,16 @@ class MemoryWindow(QDialog):
         self.delete.setEnabled(bool(self.list.selectedItems()))
 
     def _delete(self) -> None:
-        self._change(lambda: self.memory.forget([i.data(Qt.UserRole) for i in self.list.selectedItems()]))
+        ids = [i.data(Qt.UserRole) for i in self.list.selectedItems()]
+        self._change(lambda: (self.memory.forget(ids), self.reminders and self.reminders.cancel(ids)))
 
     def _wipe(self) -> None:
         if not self._sure:  # a second click, not a pop-up
             self._sure = True
             self.wipe.setText("Click again to delete everything")
             return
-        self._change(self.memory.forget_everything)
+        self._change(lambda: (self.memory.forget_everything(),
+                              self.reminders and self.reminders.cancel([r.id for r in self.reminders.all()])))
 
     def _change(self, action) -> None:
         try:

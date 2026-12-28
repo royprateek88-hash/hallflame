@@ -74,7 +74,8 @@ def json_schema(gemini_schema: dict) -> dict:
 # ---------------------------------------------------------------- Gemini
 
 class GeminiBackend:
-    def __init__(self, api_key: str, model: str, fallbacks: tuple[str, ...] = (), thinking: str = "low"):
+    def __init__(self, api_key: str, model: str, fallbacks: tuple[str, ...] = (), thinking: str = "low",
+                 prompt: str = PLANNER_PROMPT, tools: list[dict] = PLANNER_DECLARATIONS):
         from google import genai
         from google.genai import types
 
@@ -87,8 +88,8 @@ class GeminiBackend:
         self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(
             retry_options=types.HttpRetryOptions(attempts=1)))
         self.config = types.GenerateContentConfig(
-            system_instruction=PLANNER_PROMPT,
-            tools=[types.Tool(function_declarations=PLANNER_DECLARATIONS)],
+            system_instruction=prompt,
+            tools=[types.Tool(function_declarations=tools)],
             tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode="ANY")),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             temperature=0.2,
@@ -239,15 +240,17 @@ BUSY_RETRY_WAITS = (1.5, 4.0)  # seconds between full rounds when every model is
 # ---------------------------------------------------------------- Claude
 
 class ClaudeBackend:
-    def __init__(self, model: str = "claude-opus-5-5", api_key: str | None = None, effort: str = "low"):
+    def __init__(self, model: str = "claude-opus-5-5", api_key: str | None = None, effort: str = "low",
+                 prompt: str = PLANNER_PROMPT, tools: list[dict] = PLANNER_DECLARATIONS):
         import anthropic
 
         self.name = f"claude:{model}"
         self.model = model
         self.effort = effort
+        self.prompt = prompt
         self.client = anthropic.AsyncAnthropic(api_key=api_key) if api_key else anthropic.AsyncAnthropic()
         self.tools = [{"name": d["name"], "description": d["description"],
-                       "input_schema": json_schema(d["parameters"])} for d in PLANNER_DECLARATIONS]
+                       "input_schema": json_schema(d["parameters"])} for d in tools]
 
     def _messages(self, history: list[Turn]) -> list[dict]:
         msgs: list[dict] = []
@@ -270,7 +273,7 @@ class ClaudeBackend:
         resp = await self.client.beta.messages.create(
             model=self.model,
             max_tokens=16000,
-            system=PLANNER_PROMPT + "\nAlways respond with exactly one tool call.",
+            system=self.prompt + "\nAlways respond with exactly one tool call.",
             tools=self.tools,
             messages=self._messages(history),
             output_config={"effort": self.effort},
@@ -289,11 +292,13 @@ class ClaudeBackend:
 
 class OpenAIBackend:
     def __init__(self, model: str, api_key: str | None = None, base_url: str | None = None,
-                 provider: str = "openai", vision: bool = True):
+                 provider: str = "openai", vision: bool = True,
+                 prompt: str = PLANNER_PROMPT, tools: list[dict] = PLANNER_DECLARATIONS):
         import openai
 
         self.name = f"{provider}:{model}"
         self.model = model
+        self.prompt = prompt
         self.vision = vision  # text-only models get the accessibility tree without screenshots
         # no SDK retries: on a rate limit we'd rather fall back to another provider immediately
         # (a model on this PC is slower: loading it alone can take most of a minute)
@@ -303,10 +308,10 @@ class OpenAIBackend:
                                          timeout=self.timeout)
         self.tools = [{"type": "function", "function": {
             "name": d["name"], "description": d["description"], "parameters": json_schema(d["parameters"])}}
-            for d in PLANNER_DECLARATIONS]
+            for d in tools]
 
     def _messages(self, history: list[Turn]) -> list[dict]:
-        msgs: list[dict] = [{"role": "system", "content": PLANNER_PROMPT}]
+        msgs: list[dict] = [{"role": "system", "content": self.prompt}]
         for turn in history:
             if turn.role == "model":
                 msgs.append(turn.raw)
@@ -401,27 +406,29 @@ def _fresh(history: list[Turn]) -> list[Turn]:
     return [Turn("user", text=last_user.text, image=last_user.image)] if last_user else []
 
 
-def make_backend(settings) -> Backend:
+def make_backend(settings, prompt: str = PLANNER_PROMPT, tools: list[dict] = PLANNER_DECLARATIONS) -> Backend:
+    """`prompt` and `tools`: another job than driving the PC, for the same providers (agent/research.py)."""
+    brain = {"prompt": prompt, "tools": tools}
     gemini = GeminiBackend(settings.api_key, settings.planner_model, settings.planner_fallbacks,
-                           settings.planner_thinking)
+                           settings.planner_thinking, **brain)
     provider = settings.planner_provider
     chosen = None
     if provider == "claude":
-        chosen = ClaudeBackend(settings.claude_model, settings.anthropic_api_key or None)
+        chosen = ClaudeBackend(settings.claude_model, settings.anthropic_api_key or None, **brain)
     if provider in ("openai", "ollama"):
         base = settings.openai_base_url or ("http://localhost:11434/v1" if provider == "ollama" else None)
-        chosen = OpenAIBackend(settings.openai_model, settings.openai_api_key or None, base, provider)
+        chosen = OpenAIBackend(settings.openai_model, settings.openai_api_key or None, base, provider, **brain)
     extras = {}
     if settings.nvidia_api_key:
         extras["nvidia"] = OpenAIBackend(settings.nvidia_model, settings.nvidia_api_key, NVIDIA_URL, "nvidia",
-                                         vision=settings.nvidia_vision)
+                                         vision=settings.nvidia_vision, **brain)
     if settings.openrouter_api_key:  # free models are shared and often busy: a last resort
         extras["openrouter"] = OpenAIBackend(settings.openrouter_model, settings.openrouter_api_key,
-                                             OPENROUTER_URL, "openrouter")
+                                             OPENROUTER_URL, "openrouter", **brain)
     if settings.groq_api_key:
         # Groq's free plan is very fast but tiny (100 requests/day, 8,000 tokens/minute ≈ 1-2 planner steps a
         # minute), so it goes last unless chosen explicitly.
-        extras["groq"] = OpenAIBackend(settings.groq_model, settings.groq_api_key, GROQ_URL, "groq")
+        extras["groq"] = OpenAIBackend(settings.groq_model, settings.groq_api_key, GROQ_URL, "groq", **brain)
     if provider in ("groq", "nvidia", "openrouter"):
         if provider not in extras:
             raise SystemExit(f"HALLFLAME_PLANNER={provider} needs {provider.upper()}_API_KEY in .env")

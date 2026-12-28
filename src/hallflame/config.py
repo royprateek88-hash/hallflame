@@ -54,6 +54,10 @@ def memory_dir() -> Path:
     return app_dir() / "memory"
 
 
+def reminders_file() -> Path:
+    return app_dir() / "reminders.json"
+
+
 def load_env_files() -> None:
     """Settings come from (first wins): real environment variables, a .env in the current folder
     (development), a .env next to hallflame.exe, then %APPDATA%\\hallflame\\.env (written on first run)."""
@@ -136,6 +140,7 @@ class Settings:
     screen_feed: bool = True  # stream the active window to the voice model (Skydive-style)
     shard_cursor: bool = True  # the mouse pointer becomes hallflame's shard while it drives
     private_apps: tuple[str, ...] = private.DEFAULT  # apps hallflame never looks at
+    nudges: bool = False  # suggest things you usually do around now (right-click menu)
     start_muted: bool = False  # start with the microphone off (Ctrl+Alt+Space / the mic button turns it on)
 
     # Task brain
@@ -175,6 +180,7 @@ class Settings:
             speed=_choice("HALLFLAME_SPEED", "fast", ("fast", "careful")),
             talk=soul.talk or _choice("HALLFLAME_TALK", "silent", ("silent", "brief", "chatty")),
             echo_guard=_flag("HALLFLAME_ECHO_GUARD", True),
+            nudges=_flag("HALLFLAME_NUDGES", False),
             screen_feed=_flag("HALLFLAME_SCREEN_FEED", True),
             shard_cursor=_flag("HALLFLAME_SHARD_CURSOR", True),
             private_apps=_names("HALLFLAME_PRIVATE_APPS", private.DEFAULT),

@@ -171,7 +171,7 @@ class LiveVoice:
         """Read for every connection, so a skill or fact learned since is known in the next one."""
         known = (getattr(self.settings, "soul", None), getattr(self.assistant, "skills", None),
                  getattr(self.assistant, "memory", None))
-        return "".join(k.voice_text() for k in known if k)
+        return "".join(k.voice_text() for k in known if k) + f"\nThis conversation began on {time.strftime('%A %d %B %Y, %H:%M')}.\n"
 
     def _config(self) -> types.LiveConnectConfig:
         return types.LiveConnectConfig(
@@ -400,6 +400,11 @@ class LiveVoice:
         if first and words and not first <= words:
             return True  # other words, so another request
         return bool(words) and 2 * len(words & new) >= len(words)
+
+    async def say_reminder(self, text: str) -> None:
+        """A reminder that should be heard (urgent, or you like hallflame to talk)."""
+        await self._announce(f"(update from hallflame, not the user) A reminder is due and on the screen: \"{text}\". Say it "
+                             "in ONE short sentence, in the language it's written in. Don't call any tool.")
 
     # ------------------------------------------------------------------ problems during a task, out loud
 
@@ -682,7 +687,7 @@ class LiveVoice:
             """The answer can't go back as a tool response: tell it as text."""
             if fc.name in LONG_TOOLS and result.startswith("cancelled"):
                 return  # you replaced or stopped it: "do_task was cancelled" after the new task's success confused
-            about = str(args.get("task") or args.get("name") or "")[:80] if fc.name in LONG_TOOLS else ""
+            about = str(args.get("task") or args.get("name") or args.get("question") or "")[:80] if fc.name in LONG_TOOLS else ""
             what = f"{fc.name} '{about}'" if about else fc.name
             await self._announce(f"(update from hallflame, not the user) {what} finished: {result}")
 
@@ -719,7 +724,7 @@ class LiveVoice:
                 # success → SILENT (no "done!" chatter); failures, questions and an answer you asked for → speak
                 # when idle
                 done = result.startswith("done")
-                if done and args.get("answer") is True:
+                if done and (args.get("answer") is True or fc.name == "research"):
                     response.response["next"] = "The user asked for this: tell them the answer in one short sentence."
                 quiet = self.settings.talk == "silent" and done and args.get("answer") is not True
                 response.scheduling = (types.FunctionResponseScheduling.SILENT if quiet

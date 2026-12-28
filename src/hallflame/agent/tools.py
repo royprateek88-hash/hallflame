@@ -71,6 +71,16 @@ The user speaks English or Hinglish.
   pass the old one's id as `replaces`. "What do you remember about X",
   "what did I ask you to do yesterday" → recall, then answer from it. "Forget that" → recall for the id, then forget_memory. How to DO a task is a skill; a fact or a taste is a memory. Say what you saved in one
   short sentence.
+- Facts that change (prices, rates, opening hours, weather, news, what's in stock, who won) or "search / look up /
+  compare ... for me": research(question), never your own memory. depth=deep for comparing or finding the best of
+  several, else quick. Put everything it needs into the question (place, product, budget, what you remember about the
+  user that matters). It opens the pages in their browser and also shows the sources on a card. Say the answer in one
+  or two short sentences with the source's name and how current it is; if sources disagree or it's unconfirmed, say so.
+  "Open google / open that site" is not research: open_url.
+- Reminders: "remind me ...", "kal 5 baje yaad dilana" → set_reminder. Pass the day and time as said; never work out
+  dates yourself. If the time is missing or could be morning or evening, ask. A due date ("the report is due Friday") →
+  offer a reminder with warn_minutes_before. "Remind me to open X" is only a reminder; pass `task` when they want the
+  thing done from it. "Later / snooze / 10 min baad" after one appeared → answer_reminder.
 - If a tool returns a question for the user, ask it. Never claim something was done unless the tool result says so.
 """
 
@@ -164,6 +174,25 @@ VOICE_DECLARATIONS = [
            "day": {"type": "STRING", "description": "Only that day's tasks: 'today', 'yesterday' or YYYY-MM-DD."}}),
     _tool("forget_memory", "Delete memories or history entries by id, or everything (only when the user asks).",
           {"ids": {"type": "ARRAY", "items": _STR}, "everything": _BOOL}),
+    _tool("research", "Look up current facts on the web in the user's browser and answer with sources. "
+          "quick: one fact, some seconds. deep: compares several sites, up to 2 minutes.",
+          {"question": _STR, "depth": {"type": "STRING", "enum": ["quick", "deep"]}}, ["question", "depth"]),
+    _tool("set_reminder", "Remind the user at a time, repeatedly, or when an app opens.",
+          {"text": {"type": "STRING", "description": "What to remind them of, in their language."},
+           "day": {"type": "STRING", "description": "today, tomorrow, monday...sunday or YYYY-MM-DD, as they said it."},
+           "time": {"type": "STRING", "description": "24-hour HH:MM"},
+           "in_minutes": {"type": "NUMBER", "description": "Instead of day and time: 'in half an hour' = 30."},
+           "repeat": {"type": "STRING", "enum": ["daily", "weekdays", "weekly", "monthly"]},
+           "when_app_opens": {"type": "STRING", "description": "Instead of a time: the app's name, e.g. Excel."},
+           "task": {"type": "STRING", "description": "What the card's Do it button should do, if anything."},
+           "urgent": {"type": "BOOLEAN", "description": "Also say it aloud (only if they ask for that)."},
+           "warn_minutes_before": {"type": "ARRAY", "items": _INT, "description": "For deadlines: also warn this long before, e.g. [1440, 60]."}},
+          ["text"]),
+    _tool("list_reminders", "The user's reminders, with ids."),
+    _tool("answer_reminder", "Snooze or dismiss the reminder that just appeared (or one by id).",
+          {"action": {"type": "STRING", "enum": ["snooze", "dismiss"]}, "minutes": _NUM, "id": _STR}, ["action"]),
+    _tool("cancel_reminder", "Delete reminders for good, by id from list_reminders.",
+          {"ids": {"type": "ARRAY", "items": _STR}}, ["ids"]),
     # instant commands (no planner). `said` = the user's own words, so hard rules (don't save, only close
     # when asked) can be checked against what they actually said.
     _tool("open_app", "INSTANT: open an app, file, folder or URI (not web pages: use open_url). If the app is "
@@ -211,7 +240,7 @@ INSTANT_TOOLS = {"open_app": "open_app", "close_window": "close_window", "switch
                  "type_here": "type_text", "press_keys": "hotkey", "scroll": "scroll",
                  "open_chrome": "open_chrome", "open_url": "open_url",
                  **{n: n for n in SYSTEM_NAMES}}
-LONG_TOOLS = {"do_task", "run_workflow"}  # run in the background: the voice keeps listening meanwhile
+LONG_TOOLS = {"do_task", "run_workflow", "research"}  # run in the background: the voice keeps listening meanwhile
 VOICE_TOOLS = [{"function_declarations": VOICE_DECLARATIONS}]
 TOOLS = VOICE_TOOLS  # back-compat name
 

@@ -61,6 +61,8 @@ def describe(e: dict) -> str:
     text = str(e.get("text", ""))
     if e.get("kind") == "task":
         text = f"{_when(e.get('at', 0))}: {text} → {e.get('outcome', '?')}" + (f" ({e['why']})" if e.get("why") else "")
+        if e.get("found"):
+            text += f": {e['found']}" + (f" [{', '.join(map(str, e['sources']))}]" if e.get("sources") else "")
     return text
 
 
@@ -155,7 +157,8 @@ class Memory:
     # ------------------------------------------------------------------ task history
 
     def add_task(self, request: str, outcome: str, *, app: str = "", why: str = "", steps: str = "",
-                 seconds: float = 0.0, profile: str = "", private: bool = False) -> None:
+                 seconds: float = 0.0, profile: str = "", private: bool = False, found: str = "",
+                 sources: tuple[str, ...] = ()) -> None:
         """One thing hallflame did. Never raises: history must not break the task it describes."""
         request = " ".join(_QUOTED.sub("(text)", request or "").split())[:MAX_TEXT]  # quotes hold dictated text
         entry = {"text": request, "outcome": outcome, "app": app, "seconds": round(seconds, 1)}
@@ -164,7 +167,8 @@ class Memory:
         else:
             why = " ".join(_QUOTED.sub("(text)", why or "").split())[:200]
             entry |= {k: v for k, v in (("why", "" if is_secret(why) else why), ("steps", steps[:1500]),
-                                        ("profile", profile)) if v}
+                                        ("profile", profile), ("found", "" if is_secret(found) else found[:600]),
+                                        ("sources", list(sources)[:5])) if v}
         try:
             with self._lock:
                 self._add("task", entry)
@@ -207,6 +211,8 @@ class Memory:
         if not hits:
             return f"nothing in memory{f' for {on}' if on else ''} ({now})"
         more = f"\n...and {len(hits) - limit} more" if len(hits) > limit else ""
+        if any(e.get("found") for e in hits[:limit]):
+            now += "; web facts were true at the time shown: research again if they may have changed"
         return f"from memory{note}, {now}:\n" + "\n".join(
             f"[{e['id']}] {e['kind']}: {describe(e)}" for e in hits[:limit]) + more
 

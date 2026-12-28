@@ -126,7 +126,7 @@ def main() -> None:
     _setup_logging()
     from PySide6.QtWidgets import QApplication
 
-    from hallflame.config import MissingKey, memory_dir, save_user_setting, skills_dir, soul_file
+    from hallflame.config import MissingKey, memory_dir, reminders_file, save_user_setting, skills_dir, soul_file
     from hallflame.overlay.setup import app_icon, ask_for_keys
     from hallflame.perception.screen import make_dpi_aware
 
@@ -156,6 +156,9 @@ def main() -> None:
     from hallflame.agent.planner import Planner
     from hallflame.agent.memory import Memory
     from hallflame.agent.skills import SkillStore
+    from hallflame.agent import research
+    from hallflame.agent.reminders import Reminders, Scheduler
+    from hallflame.overlay.card import Cards
     from hallflame.overlay.memory import MemoryWindow
     from hallflame.agent.soul import ensure_file
     from hallflame.agent.workflows import Recorder, Store
@@ -231,7 +234,12 @@ def main() -> None:
     planner = Planner(agent, make_backend(settings))
     planner.recorder = Recorder(agent)
     planner.about = settings.soul.planner_text()
-    assistant = Assistant(agent, planner, Store(settings.workflows_dir), SkillStore(skills_dir()), Memory(memory_dir()))
+    memory = Memory(memory_dir())
+    reminders = Reminders(reminders_file(), memory)
+    reminders.nudges = settings.nudges
+    researcher = research.Research(agent, make_backend(settings, research.PROMPT, research.DECLARATIONS))
+    assistant = Assistant(agent, planner, Store(settings.workflows_dir), SkillStore(skills_dir()), memory, researcher,
+                          reminders)
 
     def on_busy(on: bool, outcome: str) -> None:
         """An instant command ("open Chrome") starts or ends: show it like a task, on the pill and the pointer."""
@@ -327,11 +335,22 @@ def main() -> None:
         skills_dir().mkdir(parents=True, exist_ok=True)
         os.startfile(skills_dir())
 
-    memory_window = MemoryWindow(assistant.memory)
+    def toggle_nudges() -> None:
+        reminders.nudges = not reminders.nudges
+        save_user_setting("HALLFLAME_NUDGES", "on" if reminders.nudges else "off")
+        overlay.notice.emit("I'll suggest things you usually do (3 a day at most)" if reminders.nudges
+                            else "No more suggestions")
+
+    memory_window = MemoryWindow(memory, reminders)
     overlay = Overlay(on_text=voice.send_text, on_stop=stop_task, on_mute=set_muted, on_quit=stop,
                       on_hush=voice.hush, on_change_key=change_key,
                       on_share=set_sharing, private=PrivateList(private_changed),
-                      menu=(("Personality…", open_personality), ("Skills…", open_skills), ("Memory…", memory_window.open)))
+                      menu=(("Personality…", open_personality), ("Skills…", open_skills), ("Memory…", memory_window.open),
+                            (lambda: "Stop suggesting things I usually do" if reminders.nudges
+                             else "Suggest things I usually do", toggle_nudges)))
+    cards = Cards(overlay, voice.send_text, reminders)
+    researcher.on_answer = cards.answer.emit
+    assistant.on_reminder_answered = cards.drop.emit
     if not settings.screen_feed:
         overlay.eye.blockSignals(True)  # (already saved: only show it)
         overlay.set_sharing(False)
@@ -375,7 +394,15 @@ def main() -> None:
     def run_loop() -> None:
         asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(voice.run())
+            async def say(r, note: str) -> None:
+                if r.urgent or settings.talk != "silent":
+                    await voice.say_reminder(f"{r.text}" + (f" ({note})" if note else ""))
+
+            watching = loop.create_task(Scheduler(reminders, cards.reminder.emit, cards.suggestion.emit, say).run())
+            try:
+                loop.run_until_complete(voice.run())
+            finally:
+                watching.cancel()
         except Exception as exc:
             logging.exception("voice session ended")
             status(f"Error: {exc}")
