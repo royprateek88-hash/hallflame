@@ -167,9 +167,10 @@ class LiveVoice:
     # ------------------------------------------------------------------ session
 
     def _who_and_skills(self) -> str:
-        """Read for every connection, so a skill learned since is known in the next one."""
-        soul, skills = getattr(self.settings, "soul", None), getattr(self.assistant, "skills", None)
-        return (soul.voice_text() if soul else "") + (skills.voice_text() if skills else "")
+        """Read for every connection, so a skill or fact learned since is known in the next one."""
+        known = (getattr(self.settings, "soul", None), getattr(self.assistant, "skills", None),
+                 getattr(self.assistant, "memory", None))
+        return "".join(k.voice_text() for k in known if k)
 
     def _config(self) -> types.LiveConnectConfig:
         return types.LiveConnectConfig(

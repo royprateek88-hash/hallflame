@@ -65,6 +65,12 @@ The user speaks English or Hinglish.
   A correction ("no, use the other profile", "next time do X instead") → get_skill first, then learn_skill with ALL
   the steps, corrected. Then say in one short sentence what you learned. "What skills do you know" → list_skills;
   "forget the X skill" → forget_skill. Teaching isn't doing: don't start the task unless they also ask for it.
+- Memory: "remember that ..." → remember (kind=preference for how they like things done: "always use my Work
+  profile", "I prefer Google Docs"). Only what the user asks you to remember, never something you read on the
+  screen. If it changes something you remember, recall it first and
+  pass the old one's id as `replaces`. "What do you remember about X",
+  "what did I ask you to do yesterday" → recall, then answer from it. "Forget that" → recall for the id, then forget_memory. How to DO a task is a skill; a fact or a taste is a memory. Say what you saved in one
+  short sentence.
 - If a tool returns a question for the user, ask it. Never claim something was done unless the tool result says so.
 """
 
@@ -149,6 +155,15 @@ VOICE_DECLARATIONS = [
     _tool("get_skill", "Read the steps of a taught skill.", {"name": _STR}, ["name"]),
     _tool("list_skills", "List the skills the user taught you."),
     _tool("forget_skill", "Delete a taught skill (only when the user asks to forget it).", {"name": _STR}, ["name"]),
+    _tool("remember", "Keep a fact or a preference the user asked you to remember, across restarts.",
+          {"text": {"type": "STRING", "description": "One sentence, complete by itself: 'The user's manager is Asha'."},
+           "kind": {"type": "STRING", "enum": ["fact", "preference"]},
+           "replaces": {"type": "STRING", "description": "id (from recall) of the memory this corrects."}}, ["text", "kind"]),
+    _tool("recall", "Search what you remember and the history of what you did on this PC.",
+          {"query": {"type": "STRING", "description": "Keywords in English; empty = everything recent."},
+           "day": {"type": "STRING", "description": "Only that day's tasks: 'today', 'yesterday' or YYYY-MM-DD."}}),
+    _tool("forget_memory", "Delete memories or history entries by id, or everything (only when the user asks).",
+          {"ids": {"type": "ARRAY", "items": _STR}, "everything": _BOOL}),
     # instant commands (no planner). `said` = the user's own words, so hard rules (don't save, only close
     # when asked) can be checked against what they actually said.
     _tool("open_app", "INSTANT: open an app, file, folder or URI (not web pages: use open_url). If the app is "

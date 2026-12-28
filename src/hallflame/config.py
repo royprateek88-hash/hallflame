@@ -50,6 +50,10 @@ def skills_dir() -> Path:
     return app_dir() / "skills"
 
 
+def memory_dir() -> Path:
+    return app_dir() / "memory"
+
+
 def load_env_files() -> None:
     """Settings come from (first wins): real environment variables, a .env in the current folder
     (development), a .env next to hallflame.exe, then %APPDATA%\\hallflame\\.env (written on first run)."""

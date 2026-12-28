@@ -14,10 +14,12 @@ from typing import Awaitable, Callable
 
 from hallflame.agent.core import Agent
 from hallflame.agent.exact import exact_in_task, exact_text
+from hallflame.agent.memory import Memory, is_secret
 from hallflame.agent.planner import Planner
 from hallflame.agent.tools import INSTANT_TOOLS
 from hallflame.agent.skills import SkillStore, hints_from
 from hallflame.agent.workflows import Recorder, Store, replay
+from hallflame.perception import private
 from hallflame.safety import intent
 
 log = logging.getLogger(__name__)
@@ -26,6 +28,7 @@ Reply = Callable[[str], Awaitable[None]]
 
 LOOK_LIMIT = 2.0  # seconds an instant command's answer waits for the fresh screen list
 NO_LOOK = ("volume_", "media_", "brightness_", "screenshot", "lock_pc", "sleep_pc")  # don't change the screen
+REMEMBERED = {"open_app", "open_url", "open_chrome", "close_window"}  # instant commands worth a line in the history
 SOFT_STOP = 1.0  # seconds a replaced task gets to stop by itself before it is cancelled outright
 
 _CHAT_ONLY = re.compile(
@@ -104,11 +107,13 @@ def _outcome(result: str) -> str:
 
 
 class Assistant:
-    def __init__(self, agent: Agent, planner: Planner, store: Store, skills: SkillStore | None = None):
+    def __init__(self, agent: Agent, planner: Planner, store: Store, skills: SkillStore | None = None,
+                 memory: Memory | None = None):
         self.agent = agent
         self.planner = planner
         self.store = store
         self.skills = skills
+        self.memory = planner.memory = memory
         self.recorder = planner.recorder or Recorder(agent)
         planner.recorder = self.recorder
         self._task: asyncio.Task | None = None
@@ -163,6 +168,8 @@ class Assistant:
                 await reply("saved routines: " + ", ".join(names) if names else "no saved routines yet")
             elif name in ("learn_skill", "get_skill", "list_skills", "forget_skill"):
                 await reply(self._skill_tool(name, args))
+            elif name in ("remember", "recall", "forget_memory"):
+                await reply(self._memory_tool(name, args))
             elif name in INSTANT_TOOLS:
                 await reply(await self._shown_instant(name, args, heard, recent, cancelled, stops))
             else:
@@ -221,7 +228,12 @@ class Assistant:
         if cancelled():  # withdrawn by the server while we waited: it must not run
             return "cancelled: the request was withdrawn"
         self.agent.task_text = rule_text(recent, said, f"{name} {args}", current=bool(heard))
+        self.agent.private_step = False
+        t0 = time.monotonic()
         result = await self.agent.call(tool, args)
+        if self.memory is not None and name in REMEMBERED and not cancelled():
+            what = f"{name.replace('_', ' ')} {args.get('name') or args.get('title') or args.get('url') or ''}".strip()
+            self._log_task(what, result if _outcome(result) != "done" else "done", t0, args.get("profile") or "")
         acted(result)  # done as far as you can see; the look below is for the model
         if self.recorder:
             self.recorder.start(f"{name} {args}", rules=self.agent.task_text)
@@ -240,7 +252,46 @@ class Assistant:
                 self.on_action()
         else:
             self.on_action()
+        if self.memory is not None and tool == "open_chrome" and args.get("profile"):
+            result += self.memory.habit()
         return result
+
+    def _log_task(self, request: str, result: str, t0: float, profile: str = "", steps: str = "") -> None:
+        """One line of history: what was asked, how it ended. Never typed text, passwords or private apps."""
+        app = ""
+        try:
+            from hallflame.executor import win32
+
+            hwnd = win32.target_window()
+            app = win32.process_name(hwnd) if hwnd and not private.is_private(hwnd) else ""
+        except Exception:  # noqa: BLE001 - the app is a nicety
+            pass
+        kind, _, why = result.partition(":")
+        outcome = {"done": "done", "cancelled": "cancelled", "stopped": "cancelled", "denied": "cancelled",
+                   "question for the user": "asked you something"}.get(kind.split(" (")[0].strip(), "failed")
+        hidden = getattr(self.agent, "private_step", False) is True or any(
+            n.lower().removesuffix(".exe") in f"{request} {why} {steps}".lower() for n in private.apps())
+        self.memory.add_task(request, outcome, app=app, why=why.strip() if outcome == "failed" else "", steps=steps,
+                             seconds=time.monotonic() - t0, profile=profile, private=hidden)
+
+    async def _logged(self, request: str, work: Awaitable[str]) -> str:
+        """Run a task and keep a line about it, however it ends."""
+        if self.memory is None:
+            return await work
+        self.agent.private_step = False
+        t0, result = time.monotonic(), "failed: it crashed"
+        try:
+            result = await work
+            return result
+        except asyncio.CancelledError:
+            result = "cancelled"
+            raise
+        finally:
+            done = self.recorder.last_success if result.startswith("done") else None
+            if done is not None and done.created < time.time() - (time.monotonic() - t0) - 1:
+                done = None  # an earlier task's steps
+            profile = next((str(s.args["profile"]) for s in done.steps if s.args.get("profile")), "") if done else ""
+            self._log_task(request, result, t0, profile, hints_from(done) if done else "")
 
     def _front(self) -> tuple[int | None, str]:
         """The window the user is in, and its title (a microsecond win32 read, no UIA walk)."""
@@ -352,9 +403,37 @@ class Assistant:
         if self.skills is not None:
             found = (self.skills.get(skill) if skill else None) or self.skills.match(f"{heard}\n{task}")
         if found is None:
-            return await self.planner.run(task, mode=mode, heard=heard)
+            return await self._logged(task, self.planner.run(task, mode=mode, heard=heard))
         log.info("using the skill %r", found.name)
-        return await self.planner.run(task, mode=mode, heard=heard, skill=found)
+        return await self._logged(task, self.planner.run(task, mode=mode, heard=heard, skill=found))
+
+    def _memory_tool(self, name: str, args: dict) -> str:
+        if self.memory is None:
+            return "error: memory isn't available"
+        try:
+            if name == "recall":
+                return self.memory.recall(str(args.get("query") or ""), str(args.get("day") or ""))
+            if name == "remember":
+                e = self.memory.remember(str(args.get("text") or ""), str(args.get("kind") or "fact"),
+                                         str(args.get("replaces") or "").strip().strip("[]"))
+                log.info("remembered a %s [%s]", e["kind"], e["id"])
+                return f"saved [{e['id']}] {e['kind']}: {e['text']}"
+            if args.get("everything") is True:
+                if not self.memory.may_wipe():
+                    return ("nothing deleted yet. Ask the user: delete all facts, preferences and task history for "
+                            "good? If they say yes, call forget_memory with everything=true again. (Skills stay.)")
+                self.memory.forget_everything()
+                log.info("memory wiped")
+                return "deleted all facts, preferences and task history. Don't use any of it any more."
+            ids = args.get("ids") or []
+            gone = self.memory.forget([ids] if isinstance(ids, str) else [str(i) for i in ids])
+        except ValueError as exc:
+            return f"error: {exc}"
+        except OSError as exc:
+            return f"error: the memory files can't be used right now: {exc}"
+        if not gone:
+            return "nothing deleted: no memory has that id. Call recall to find the right one."
+        return "deleted: " + "; ".join(e["text"] for e in gone) + ". Don't use it any more."
 
     def _skill_tool(self, name: str, args: dict) -> str:
         if self.skills is None:
@@ -368,6 +447,9 @@ class Assistant:
             steps, when = str(args.get("steps") or "").strip(), args.get("when") or []
             if not wanted or not steps:
                 return "error: a skill needs a name and its steps; ask the user for what's missing"
+            if is_secret(steps):
+                return ("error: not saved: passwords, PINs and codes are never kept. Tell the user, and save the steps "
+                        "without it if they agree")
             hints = ""
             if args.get("from_last_task") is True:
                 if self.recorder.last_success is None:
@@ -391,6 +473,9 @@ class Assistant:
         if wf is None:
             names = ", ".join(self.store.names()) or "none"
             return f"no routine called '{name}'. Saved routines: {names}"
+        return await self._logged(f"routine {wf.name}", self._replay(wf))
+
+    async def _replay(self, wf) -> str:
         ok, report = await replay(self.agent, wf)
         if ok:
             return "done: " + report

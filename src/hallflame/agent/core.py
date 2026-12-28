@@ -116,6 +116,7 @@ class Agent:
         self._inflight: asyncio.Future | None = None  # a reading still running on the worker
         self.paused_seconds = 0.0  # total time spent waiting for the user's mouse (kept out of act timings)
         self.extra_instructions: list[str] = []  # follow-ups the user adds while a task runs
+        self.private_step = False  # this task typed a password or needed an OK: its details stay out of memory
         self.task_text = ""  # what the user asked for (hard rules like 'don't save' are checked against it)
 
     # ------------------------------------------------------------------ helpers
@@ -327,8 +328,10 @@ class Agent:
             window = _front_title() or window  # keys go to the window in front: judge (and name) that one
         if name in ("type_text", "type_into") and await self._run(_is_password, getattr(el, "control", None)):
             target_name = "Password" if "password" not in target_name.lower() else target_name
+            self.private_step = True
         reason = needs_approval(name, args, target_name, window)
         if reason:
+            self.private_step = True
             if target_rect:
                 self._flash(target_rect, f"Allow: {reason}?", ttl=0)
             self._status(f"Waiting for approval: {reason}")

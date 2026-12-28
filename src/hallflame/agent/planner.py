@@ -26,6 +26,7 @@ class Planner:
         self.agent = agent
         self.backend = backend
         self.about = ""  # the user's standing wishes (soul.md)
+        self.memory = None  # optional memory.Memory: facts, preferences, how it went last time
         self.recorder = recorder  # optional workflows.Recorder (teach-once / replay)
         self.timings: list[tuple[float, float, float]] = []  # (look, think, act) seconds per step
 
@@ -42,7 +43,9 @@ class Planner:
         self.agent.mode = "guide" if mode == "guide" else "do"
         self.agent.task_running = True
         try:
-            return await self._run(task, "\n\n".join(t for t in (skill.for_planner() if skill else "", self.about) if t))
+            known = self.memory.planner_text(task) if self.memory else ""
+            return await self._run(task, "\n\n".join(
+                t for t in (skill.for_planner() if skill else "", self.about, known) if t))
         finally:
             self.agent.task_running = False
             self.agent.mode = "do"

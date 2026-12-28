@@ -1,4 +1,4 @@
-# hallflame v2 milestone (items 1-6 built)
+# hallflame v2 milestone (items 1-7 built, except the conversation log)
 
 Nine work items. Each one has the goal, the behaviour, where it lives in the code, and how we'll know it's done.
 Order: **UI feedback first** (1 → 4, they share the flame and the glass), then **Soul → Skills → Memory** (each
@@ -133,7 +133,17 @@ brittle (exact clicks) and can't be taught in words.
 **Done when:** a skill taught by voice is used on a later run after a restart, and a corrected skill
 ("no, use the other profile") is updated, not duplicated.
 
-## 7. Memory (preferences and past task history)
+## 7. Memory (preferences and past task history) ✅ built
+
+> **As built** (`agent/memory.py`, `overlay/memory.py`): facts, preferences (`preferences.jsonl`) and task history,
+> the tools `remember` / `recall` / `forget_memory`, and right-click → **Memory…**. Different from the plan below:
+> - **The conversation log isn't built.** It would write down everything the microphone picks up, so it needs its own
+>   on/off choice first.
+> - No embeddings: facts and preferences go into the prompts directly, and `recall` is a keyword search that shows the
+>   model what there is when nothing matches (this also covers Hinglish).
+> - Learned preferences: only the Chrome profile (picked three times in a row → asked once).
+> - Instant commands in the history: opening apps, pages and Chrome, and closing windows. Not every click or key.
+> - Tasks that typed a password, needed your OK or name a private app are kept as "(something private)".
 
 **Goal:** remember everything you teach, what you've asked before, how you like things done, and anything you
 say to remember, so context carries across sessions and support gets personal.

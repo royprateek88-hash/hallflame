@@ -119,7 +119,7 @@ def main() -> None:
     _setup_logging()
     from PySide6.QtWidgets import QApplication
 
-    from hallflame.config import MissingKey, save_user_setting, skills_dir, soul_file
+    from hallflame.config import MissingKey, memory_dir, save_user_setting, skills_dir, soul_file
     from hallflame.overlay.setup import app_icon, ask_for_keys
     from hallflame.perception.screen import make_dpi_aware
 
@@ -147,7 +147,9 @@ def main() -> None:
     from hallflame.agent.backends import make_backend
     from hallflame.agent.core import Agent
     from hallflame.agent.planner import Planner
+    from hallflame.agent.memory import Memory
     from hallflame.agent.skills import SkillStore
+    from hallflame.overlay.memory import MemoryWindow
     from hallflame.agent.soul import ensure_file
     from hallflame.agent.workflows import Recorder, Store
     from hallflame.overlay.drawings import DrawLayer, system_pointer
@@ -222,7 +224,7 @@ def main() -> None:
     planner = Planner(agent, make_backend(settings))
     planner.recorder = Recorder(agent)
     planner.about = settings.soul.planner_text()
-    assistant = Assistant(agent, planner, Store(settings.workflows_dir), SkillStore(skills_dir()))
+    assistant = Assistant(agent, planner, Store(settings.workflows_dir), SkillStore(skills_dir()), Memory(memory_dir()))
 
     def on_busy(on: bool, outcome: str) -> None:
         """An instant command ("open Chrome") starts or ends: show it like a task, on the pill and the pointer."""
@@ -318,10 +320,11 @@ def main() -> None:
         skills_dir().mkdir(parents=True, exist_ok=True)
         os.startfile(skills_dir())
 
+    memory_window = MemoryWindow(assistant.memory)
     overlay = Overlay(on_text=voice.send_text, on_stop=stop_task, on_mute=set_muted, on_quit=stop,
                       on_hush=voice.hush, on_change_key=change_key,
                       on_share=set_sharing, private=PrivateList(private_changed),
-                      menu=(("Personality…", open_personality), ("Skills…", open_skills)))
+                      menu=(("Personality…", open_personality), ("Skills…", open_skills), ("Memory…", memory_window.open)))
     if not settings.screen_feed:
         overlay.eye.blockSignals(True)  # (already saved: only show it)
         overlay.set_sharing(False)

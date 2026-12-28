@@ -34,6 +34,7 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
   - Apps on the *never looks at* list are never read, captured, clicked or typed in. Password managers are on it from the start; add any app from the right-click menu.
 - ✨ **Stays out of the way, but you always know what it's doing.** The UI is a small frosted-glass pill at the top of the screen: a flame, a small moving sign and one word. It's visible to you but left out of screenshots, screen recordings and screen sharing. Sentences appear only for approvals, questions and errors.
 - 🎓 **Learns how you do things (v2, from source for now).** *"Learn this: when I say invoice, open Chrome with my Work profile and go to the last row of the Invoices sheet."* It remembers after a restart, a correction changes the skill, and "forget it" removes it. Each skill is a small text file you can edit (right-click → **Skills…**).
+- 🧠 **Remembers (v2, from source for now).** *"Remember that my manager is Asha"*, *"always use my Work profile"*, *"kal maine kya karwaya tha?"* See or delete everything with right-click → **Memory…**. Passwords and the details of tasks that needed your OK are not saved.
 - 🎭 **Your kind of assistant (v2, from source for now).** Its name, tone and how much it talks live in one file (right-click → **Personality…**). Safety rules stay in code.
 - 🗣️ **Tells you what went wrong.** If a click doesn't work, a field won't take text or it needs your OK, the word beside the pointer says so and hallflame explains the reason in one short spoken sentence, while it keeps trying. Problems it solves right away stay quiet, and so does success, unless you asked for an answer ("send it and tell me the reference number").
 
@@ -162,7 +163,7 @@ The desktop and live tests only use their own temporary windows and files.
 ```
 src/hallflame/
   voice/       live.py (Gemini Live, reconnects, barge-in) · screenfeed.py · echo.py
-  agent/       assistant.py (voice tools) · planner.py · backends.py · core.py · workflows.py · soul.py (personality) · skills.py (what you teach it) · exact.py · tools.py
+  agent/       assistant.py (voice tools) · planner.py · backends.py · core.py · workflows.py · soul.py (personality) · skills.py (what you teach it) · memory.py · exact.py · tools.py
   perception/  uia.py (UI Automation) · screen.py (screenshots, DPI) · private.py (apps it never looks at)
   executor/    actions.py · win32.py (SendInput, clipboard, windows) · syscursor.py (the shard pointer, and always putting yours back) · chrome.py
   safety/      gate.py (approvals) · intent.py (no unrequested save/close) · takeover.py (pause, Esc, hotkey)
@@ -181,7 +182,7 @@ packaging/     PyInstaller build
 - ✅ **Network indicator.** Amber when slow, red when offline or reconnecting.
 - ✅ **Softer glass.** hallflame's own frosted glass: warm white, rounder (16 px) corners, a smaller notch. The pill is hidden from screenshots, recordings and screen sharing.
 - ✅ **Soul and Skills.** Personality in one file, and tasks you teach by voice (on the `v2` branch, not in a release yet).
-- **Memory.** Remembers your preferences, past tasks, everything you teach it, past conversations, and anything you ask it to remember. Stored locally, and you can view and delete it.
+- ✅ **Memory.** Facts, preferences and what it did for you, stored only on your PC; view and delete it any time (on the `v2` branch). Past conversations aren't kept.
 - **Reminders and proactive notifications.** Time-, repeat- and app-triggered reminders, deadline warnings, and opt-in nudges based on your habits. A nudge always asks; it never acts on its own.
 - **Live research through the browser.** Current facts (hours, prices, locations, availability) and multi-step research in your real Chrome, with sources and an "as of" time on every answer.
 
