@@ -8,6 +8,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from hallflame.agent import soul as souls
 from hallflame.perception import private
 
 
@@ -39,6 +40,14 @@ def app_dir() -> Path:
 
 def user_env_file() -> Path:
     return app_dir() / ".env"
+
+
+def soul_file() -> Path:
+    return app_dir() / "soul.md"
+
+
+def skills_dir() -> Path:
+    return app_dir() / "skills"
 
 
 def load_env_files() -> None:
@@ -143,6 +152,7 @@ class Settings:
     openai_api_key: str = ""
     openai_base_url: str = ""
 
+    soul: souls.Soul = field(default_factory=souls.Soul)  # who hallflame is (soul.md)
     workflows_dir: Path = field(default_factory=_default_workflows)
 
     @classmethod
@@ -152,12 +162,14 @@ class Settings:
         if not key:
             raise MissingKey("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.")
         fallbacks = os.getenv("HALLFLAME_PLANNER_FALLBACKS", ",".join(cls.planner_fallbacks))
+        soul = souls.load(soul_file())
         return cls(
             api_key=key,
+            soul=soul,
             live_model=os.getenv("HALLFLAME_LIVE_MODEL", cls.live_model),
             voice=os.getenv("HALLFLAME_VOICE", cls.voice),
             speed=_choice("HALLFLAME_SPEED", "fast", ("fast", "careful")),
-            talk=_choice("HALLFLAME_TALK", "silent", ("silent", "brief", "chatty")),
+            talk=soul.talk or _choice("HALLFLAME_TALK", "silent", ("silent", "brief", "chatty")),
             echo_guard=_flag("HALLFLAME_ECHO_GUARD", True),
             screen_feed=_flag("HALLFLAME_SCREEN_FEED", True),
             shard_cursor=_flag("HALLFLAME_SHARD_CURSOR", True),

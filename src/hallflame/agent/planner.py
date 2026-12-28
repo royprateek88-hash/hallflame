@@ -25,26 +25,30 @@ class Planner:
     def __init__(self, agent: Agent, backend: Backend, recorder=None):
         self.agent = agent
         self.backend = backend
+        self.about = ""  # the user's standing wishes (soul.md)
         self.recorder = recorder  # optional workflows.Recorder (teach-once / replay)
         self.timings: list[tuple[float, float, float]] = []  # (look, think, act) seconds per step
 
-    async def run(self, task: str, mode: str = "do", heard: str = "", rules: str = "") -> str:
+    async def run(self, task: str, mode: str = "do", heard: str = "", rules: str = "",
+                  skill=None) -> str:
         self.agent.cancel.clear()
         # hard rules see the user's own words too: the voice model may drop a "but don't save it"
         # (as the older line: when both talk about saving or closing, the task decides). `rules` replaces both.
         self.agent.task_text = rules or (f"{heard}\n{task}" if heard else task)
+        if skill is not None and not rules:  # a taught "then save it" counts as asked for; today's words come later
+            self.agent.task_text = f"{skill.steps}\n{self.agent.task_text}"  # and win ("...but don't save")
         self.agent.paused.clear()
         self.agent.take_instructions()  # drop stale follow-ups
         self.agent.mode = "guide" if mode == "guide" else "do"
         self.agent.task_running = True
         try:
-            return await self._run(task)
+            return await self._run(task, "\n\n".join(t for t in (skill.for_planner() if skill else "", self.about) if t))
         finally:
             self.agent.task_running = False
             self.agent.mode = "do"
             self.agent.clear_drawings()
 
-    async def _run(self, task: str) -> str:
+    async def _run(self, task: str, how: str = "") -> str:
         agent = self.agent
         history: list[Turn] = []
         recent: list[set[str]] = []  # per step: what was done, on which screen
@@ -53,6 +57,7 @@ class Planner:
         nudge = ""
         last_result = ""
         mode_text = GUIDE_PROMPT if agent.mode == "guide" else ""
+        how = f"{how}\n\n" if how else ""
         if self.recorder:
             self.recorder.start(task)
 
@@ -78,7 +83,7 @@ class Planner:
                     getattr(agent, "on_trouble", lambda *_a: None)(
                         "Not working", "the same step was tried three times and nothing changed on the screen")
             done_so_far = "\n".join(progress[-12:]) or "(nothing yet)"
-            text = (f"{mode_text}TASK: {task}\n\nProgress so far:\n{done_so_far}\n\n"
+            text = (f"{mode_text}TASK: {task}\n\n{how}Progress so far:\n{done_so_far}\n\n"
                     f"Current state (step {step}):\n{obs.text}{note}{nudge}")
             nudge = ""
             history.append(Turn(role="user", text=text, image=obs.jpeg, tool_results=pending))

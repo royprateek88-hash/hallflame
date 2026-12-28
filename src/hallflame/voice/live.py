@@ -166,10 +166,15 @@ class LiveVoice:
 
     # ------------------------------------------------------------------ session
 
+    def _who_and_skills(self) -> str:
+        """Read for every connection, so a skill learned since is known in the next one."""
+        soul, skills = getattr(self.settings, "soul", None), getattr(self.assistant, "skills", None)
+        return (soul.voice_text() if soul else "") + (skills.voice_text() if skills else "")
+
     def _config(self) -> types.LiveConnectConfig:
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
-            system_instruction=system_prompt(self.settings.talk),
+            system_instruction=system_prompt(self.settings.talk, extra=self._who_and_skills()),
             output_audio_transcription=types.AudioTranscriptionConfig(),
             input_audio_transcription=types.AudioTranscriptionConfig(),
             tools=voice_tools(self.non_blocking),

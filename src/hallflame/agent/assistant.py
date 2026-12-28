@@ -16,6 +16,7 @@ from hallflame.agent.core import Agent
 from hallflame.agent.exact import exact_in_task, exact_text
 from hallflame.agent.planner import Planner
 from hallflame.agent.tools import INSTANT_TOOLS
+from hallflame.agent.skills import SkillStore, hints_from
 from hallflame.agent.workflows import Recorder, Store, replay
 from hallflame.safety import intent
 
@@ -103,10 +104,11 @@ def _outcome(result: str) -> str:
 
 
 class Assistant:
-    def __init__(self, agent: Agent, planner: Planner, store: Store):
+    def __init__(self, agent: Agent, planner: Planner, store: Store, skills: SkillStore | None = None):
         self.agent = agent
         self.planner = planner
         self.store = store
+        self.skills = skills
         self.recorder = planner.recorder or Recorder(agent)
         planner.recorder = self.recorder
         self._task: asyncio.Task | None = None
@@ -139,7 +141,8 @@ class Assistant:
         try:
             if name == "do_task":
                 task = exact_in_task(str(args.get("task", "")), heard)
-                await self._start(self._do_task(task, str(args.get("mode", "do")), heard), reply, stops)
+                await self._start(self._do_task(task, str(args.get("mode", "do")), heard,
+                                                str(args.get("skill") or "")), reply, stops)
             elif name == "run_workflow":
                 await self._start(self._run_workflow(str(args.get("name", ""))), reply, stops)
             elif name == "add_to_task":
@@ -158,6 +161,8 @@ class Assistant:
             elif name == "list_workflows":
                 names = self.store.names()
                 await reply("saved routines: " + ", ".join(names) if names else "no saved routines yet")
+            elif name in ("learn_skill", "get_skill", "list_skills", "forget_skill"):
+                await reply(self._skill_tool(name, args))
             elif name in INSTANT_TOOLS:
                 await reply(await self._shown_instant(name, args, heard, recent, cancelled, stops))
             else:
@@ -337,13 +342,49 @@ class Assistant:
         self._task = asyncio.create_task(run())
         await asyncio.sleep(0)  # let it begin: a follow-up handled right after this must not be reset by its start
 
-    async def _do_task(self, task: str, mode: str, heard: str = "") -> str:
+    async def _do_task(self, task: str, mode: str, heard: str = "", skill: str = "") -> str:
         log.info("do_task (%s): %s", mode, task)
         if is_chat_only(task):
             # The voice model sometimes hands plain conversation to the task brain ("chat with user"); that
             # started a screen task that grabbed windows for nothing. Talk instead.
             return "not started: that's conversation, not PC work. Just answer the user by voice."
-        return await self.planner.run(task, mode=mode, heard=heard)
+        found = None
+        if self.skills is not None:
+            found = (self.skills.get(skill) if skill else None) or self.skills.match(f"{heard}\n{task}")
+        if found is None:
+            return await self.planner.run(task, mode=mode, heard=heard)
+        log.info("using the skill %r", found.name)
+        return await self.planner.run(task, mode=mode, heard=heard, skill=found)
+
+    def _skill_tool(self, name: str, args: dict) -> str:
+        if self.skills is None:
+            return "error: skills aren't available"
+        wanted = str(args.get("name") or "").strip()
+        if name == "list_skills":
+            known = self.skills.all()
+            return ("skills: " + "; ".join(s.name + (f" (when they say: {', '.join(s.when)})" if s.when else "")
+                                           for s in known) if known else "no skills yet: the user can teach you one")
+        if name == "learn_skill":
+            steps, when = str(args.get("steps") or "").strip(), args.get("when") or []
+            if not wanted or not steps:
+                return "error: a skill needs a name and its steps; ask the user for what's missing"
+            hints = ""
+            if args.get("from_last_task") is True:
+                if self.recorder.last_success is None:
+                    return "error: no finished task to learn from yet; ask the user to describe the steps"
+                hints = hints_from(self.recorder.last_success)
+            try:
+                skill, changed = self.skills.save(wanted, [when] if isinstance(when, str) else list(when), steps, hints)
+            except OSError as exc:
+                return f"error: couldn't save the skill: {exc}"
+            log.info("skill %r %s", skill.name, "changed" if changed else "learned")
+            return (f"{'changed' if changed else 'learned'} the skill '{skill.name}'. Use it from now on: do_task with "
+                    f"skill='{skill.name}'. Tell the user in one short sentence what it does now:\n{skill.steps}")
+        skill = self.skills.forget(wanted) if name == "forget_skill" else self.skills.get(wanted)
+        if skill is None:
+            return f"no skill called '{wanted}'. " + self._skill_tool("list_skills", {})
+        return (f"forgot the skill '{skill.name}'" if name == "forget_skill" else
+                f"skill '{skill.name}', when they say: {', '.join(skill.when) or '(its name)'}\n{skill.steps}")
 
     async def _run_workflow(self, name: str) -> str:
         wf = self.store.load(name)

@@ -1,4 +1,4 @@
-# hallflame v2 milestone (plan, not built yet)
+# hallflame v2 milestone (items 1-6 built)
 
 Nine work items. Each one has the goal, the behaviour, where it lives in the code, and how we'll know it's done.
 Order: **UI feedback first** (1 → 4, they share the flame and the glass), then **Soul → Skills → Memory** (each
@@ -11,8 +11,8 @@ hallflame a *proactive* assistant; see [Integration](#integration-the-proactive-
 | 2 | ✅ Acknowledgement glow: outline on command, red on error (built) | UI | user feedback |
 | 3 | ✅ Network indicator: bad connection / slow network (built) | UI + voice | Roy |
 | 4 | ✅ Softer glass: less opacity, frosted white, 16 px corners (built) | UI | Roy |
-| 5 | Soul: emotion and personality spec | brain | Roy |
-| 6 | Skills: teach hallflame how to do a task | brain | Roy |
+| 5 | ✅ Soul: emotion and personality spec (built) | brain | Roy |
+| 6 | ✅ Skills: teach hallflame how to do a task (built) | brain | Roy |
 | 7 | Memory: preferences, past task history, what you teach, conversations | brain | Roy |
 | 8 | Reminders and proactive notifications | brain + UI | Roy |
 | 9 | Live information and research through the browser | brain + actions | Roy |

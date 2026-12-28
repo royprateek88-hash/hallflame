@@ -60,6 +60,11 @@ The user speaks English or Hinglish.
 - If a task is running and the user says stop / cancel / wait, call stop_task.
 - Saved routines: "remember/save that as X" → save_workflow(name=X) (saves the last finished task);
   "run/do X" where X is a saved routine → run_workflow(name=X); "what routines do you know" → list_workflows.
+- Skills are how the user wants a task done. "Learn how I ...", "when I say X, do Y", "save what you just did as a
+  skill" → learn_skill with their steps in their own order and words (from_last_task=true for what was just done).
+  A correction ("no, use the other profile", "next time do X instead") → get_skill first, then learn_skill with ALL
+  the steps, corrected. Then say in one short sentence what you learned. "What skills do you know" → list_skills;
+  "forget the X skill" → forget_skill. Teaching isn't doing: don't start the task unless they also ask for it.
 - If a tool returns a question for the user, ask it. Never claim something was done unless the tool result says so.
 """
 
@@ -94,11 +99,11 @@ def _chrome_profiles() -> str:
     return ("\nThe user's Chrome profiles: " + ", ".join(f'"{n}"' for n in names) + ".\n") if names else ""
 
 
-def system_prompt(talk: str = "silent", chrome_profiles: str | None = None) -> str:
-    """The voice prompt. chrome_profiles=None reads the profile names from Chrome's Local State (local file)."""
+def system_prompt(talk: str = "silent", chrome_profiles: str | None = None, extra: str = "") -> str:
+    """The voice prompt. `extra`: who hallflame is and the skills it knows. chrome_profiles=None reads the profile names from Chrome's Local State (local file)."""
     profiles = _chrome_profiles() if chrome_profiles is None else chrome_profiles
     return (_VOICE_BASE.replace("@SYSTEM@", _system_line())
-            + TALK_RULES.get(talk, TALK_RULES["silent"]) + profiles)
+            + TALK_RULES.get(talk, TALK_RULES["silent"]) + profiles + extra)
 
 
 SYSTEM_PROMPT = system_prompt(chrome_profiles="")
@@ -126,7 +131,8 @@ VOICE_DECLARATIONS = [
           "(mode 'do', default), or guide the user through it on screen (mode 'guide'). Not for conversation "
           "or for things one instant command does. Returns what happened, or a question for the user. "
           "answer=true: the user wants to be told something this finds out, not only have it done.",
-          {"task": _STR, "mode": {"type": "STRING", "enum": ["do", "guide"]}, "answer": _BOOL}, ["task"]),
+          {"task": _STR, "mode": {"type": "STRING", "enum": ["do", "guide"]}, "answer": _BOOL,
+           "skill": {"type": "STRING", "description": "The taught skill this is, if any."}}, ["task"]),
     _tool("add_to_task", "Add details or corrections to the task that is running right now.",
           {"text": _STR}, ["text"]),
     _tool("stop_task", "Cancel the task that is currently running."),
@@ -134,6 +140,15 @@ VOICE_DECLARATIONS = [
           {"name": _STR}, ["name"]),
     _tool("run_workflow", "Replay a saved routine by name (only one the user named).", {"name": _STR}, ["name"]),
     _tool("list_workflows", "List the saved routines."),
+    _tool("learn_skill", "Remember how the user wants a task done, or change a skill they taught before (same name).",
+          {"name": _STR, "when": {"type": "ARRAY", "items": _STR,
+                                  "description": "What the user says when they want this, e.g. ['invoice']."},
+           "steps": {"type": "STRING", "description": "All the steps, one per line, in plain words."},
+           "from_last_task": {"type": "BOOLEAN", "description": "Also keep how the task just finished was done."}},
+          ["name", "steps"]),
+    _tool("get_skill", "Read the steps of a taught skill.", {"name": _STR}, ["name"]),
+    _tool("list_skills", "List the skills the user taught you."),
+    _tool("forget_skill", "Delete a taught skill (only when the user asks to forget it).", {"name": _STR}, ["name"]),
     # instant commands (no planner). `said` = the user's own words, so hard rules (don't save, only close
     # when asked) can be checked against what they actually said.
     _tool("open_app", "INSTANT: open an app, file, folder or URI (not web pages: use open_url). If the app is "

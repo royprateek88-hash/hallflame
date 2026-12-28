@@ -339,7 +339,7 @@ class Overlay(QWidget):
                  on_mute: Callable[[bool], None], on_quit: Callable[[], None] | None = None,
                  on_resume: Callable[[], None] | None = None, on_hush: Callable[[], None] | None = None,
                  on_change_key: Callable[[], None] | None = None,
-                 on_share: Callable[[bool], None] | None = None, private=None):
+                 on_share: Callable[[bool], None] | None = None, private=None, menu=()):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_AlwaysShowToolTips)  # the pill never becomes the active window, but has tooltips
@@ -349,6 +349,7 @@ class Overlay(QWidget):
         self._on_hush = on_hush or (lambda: None)
         self._on_change_key = on_change_key
         self._private = private  # the list of apps hallflame never looks at (PrivateList in __main__)
+        self._more = tuple(menu)  # further (label, action) entries of the right-click menu
         self.presence = Presence()
         if on_change_key is not None:
             self.change_key_requested.connect(lambda bad: on_change_key(bad))
@@ -991,6 +992,8 @@ class Overlay(QWidget):
             self._add_private_menu(menu)
         if self._on_change_key is not None:
             menu.addAction("API keys and model…", lambda: self._on_change_key(False))
+        for label, action in self._more:
+            menu.addAction(label, action)
         menu.addAction("Move back to the top", lambda: (setattr(self, "_anchored", True), self._reanchor()))
         menu.addSeparator()
         menu.addAction("Quit hallflame", self._on_quit)
