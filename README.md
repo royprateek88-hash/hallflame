@@ -19,7 +19,7 @@ Created by [Roy](https://github.com/royprateek88-hash). It's inspired by OpenAI'
 
 ## Highlights
 
-> Everything marked **(new)** is in the source here and will be in the next release; the v0.2.1 download doesn't have it yet.
+> Everything marked **(new)** is in the [v0.3.0 beta](https://github.com/royprateek88-hash/hallflame/releases/tag/v0.3.0-beta); the stable v0.2.1 download doesn't have it.
 
 - 🎙️ **Just talk.** Gemini Live hears you and replies in real time. It starts acting as soon as it understands, and you can interrupt it at any moment: talk over it, press **Esc**, or click the flame.
 - 👀 **It sees what you see.** The active window streams to the voice model as frames, along with a numbered list of clickable elements. Simple and short multi-step requests are done directly, in a few seconds, with no separate planning step.
@@ -180,7 +180,7 @@ packaging/     PyInstaller build
 
 ## Status & roadmap
 
-**v0.2.1** (current release, [download](https://github.com/royprateek88-hash/hallflame/releases/latest)) is young and moving fast; expect rough edges.
+**v0.2.1** is the stable release ([download](https://github.com/royprateek88-hash/hallflame/releases/latest)); **v0.3.0 beta** has the new features ([download](https://github.com/royprateek88-hash/hallflame/releases/tag/v0.3.0-beta)). hallflame is young and moving fast; expect rough edges.
 
 **[v2 milestone](docs/V2_MILESTONE.md)** (full spec in the doc):
 - ✅ **Alive notch.** Always shows its state: bars that follow your voice or hallflame's, one word, a grey flame when it can't hear you.
